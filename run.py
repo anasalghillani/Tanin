@@ -1,4 +1,4 @@
-"""Tanin -- guitar amp, pedalboard, looper and recorder.
+"""Tanin -- real-time music rig: guitar, vocals, talkbox, looper and recorder.
 
 Usage:
     python run.py            launch the app

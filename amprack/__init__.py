@@ -1,4 +1,5 @@
-"""Tanin -- real-time guitar amp, pedalboard, looper and recorder.
+"""Tanin -- real-time music rig: guitar, vocals with auto-tune, talkbox,
+mixer, looper and recorder (piano planned).
 
 The ASIO switch is set here, at the top of the package, because sounddevice
 chooses which PortAudio build to load at *import* time and never revisits it.
