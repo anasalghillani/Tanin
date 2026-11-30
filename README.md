@@ -2,8 +2,22 @@
 
 *Tanin (طنين): the ringing, sustained resonance of a struck string.*
 
-A real-time guitar amp and pedalboard for Windows. Plug into your interface,
-hear yourself through an amp with effects, loop over it, and record the result.
+A real-time music rig for Windows: one app for every instrument you plug in.
+Each instrument gets its own input, its own processing chain and its own mixer
+strip, and they all play live at the same time, loop, record and stream to
+Discord together.
+
+| Instrument | What you get | Status |
+|---|---|---|
+| **Guitar** | amp, cabinet and pedalboard, plus three effect slot racks | ready |
+| **Vocals** | mic chain with real-time auto-tune (any key, any scale, any octave) | ready |
+| **Talkbox** | your mic shapes the guitar, no tube needed (a guitar slot effect) | ready, live test pending |
+| **Piano** | MIDI keyboard or 1/4-inch line in, own chain | planned |
+
+Shared by every instrument: mixer with sends (engine done, screen to come), looper, recorder, Stream Out for
+Discord, tuner and metronome. Coming next: Loop Station (several loop tracks,
+one clock), Discord mic setup, a home screen to pick instruments, and alternate
+guitar tunings.
 
 ```bash
 Tanin.cmd
@@ -45,11 +59,13 @@ laggy. ASIO is the path worth taking.
 
 ---
 
-## The board
+## Guitar
+
+The guitar board is the main screen.
 
 Signal flows left to right, top row then bottom row, exactly as drawn.
 
-**Gate → Compressor → Drive → Amplifier → Cabinet → IR → Modulation → Delay → Reverb**
+**Gate → Compressor → Pedals → Drive → Amplifier → Cabinet → IR → Loop → Modulation → Delay → Reverb → Rack**
 
 Click a module's LED to switch it in or out. Bypassed modules are provably
 transparent — the test suite asserts bit-exactness, so switching one off cannot
@@ -65,9 +81,59 @@ colour your tone.
 - **Modulation** — Chorus, Flanger, Phaser, Tremolo, Vibrato.
 - **Delay** — Digital, Analog, Tape (with wow), Ping-Pong.
 - **Reverb** — Room, Hall, Plate, Cathedral.
+- **Pedals / Loop / Rack** — three slot racks (stomp boxes before the amp, an
+  effects loop after the cab, a studio rack at the end). Four slots each, any
+  effect in any slot: Wah, Auto Filter, Lo-Fi, Bit Crusher, Talkbox, Sub
+  Octave, Octave Fuzz, Pitch Shifter, Chorus, Flanger, Phaser, Photo Vibe,
+  Tremolo, Rotary, Echo, Reverb, Drive, Boost, Compressor, Gate, Graphic EQ,
+  Parametric EQ, Acoustic Sim. Empty racks pass audio untouched.
 
 Knobs: drag up/down, hold **Shift** for fine, **Ctrl** for coarse,
 **double-click** to reset, scroll wheel to nudge.
+
+## Vocals
+
+The **Vocals** tab (bottom dock) switches the mic on and picks its input.
+Vocals are off by default.
+
+**Gate → De-esser → Auto-Tune → EQ → Compressor → Saturation → Doubler → Delay → Reverb**
+
+- **Auto-Tune** — key, scale (12 scales, including a Custom one with 12 note
+  switches), note range, octave, retune speed (0 ms is the hard robot sound),
+  humanize (keeps vibrato on held notes), formant on/off, mix. Fixed 12.5 ms
+  latency.
+- **Level / Discord** — vocal volume, and whether your voice goes to Stream Out.
+- **Presets** — Natural Polish, Hard Tune, Radio Voice, Big Choir, Chat Voice.
+  Loading one keeps your key and range.
+
+## Talkbox
+
+Put **Talkbox** in any guitar slot rack (or load the *Talk Box* preset) and
+talk into the mic: your mouth shape is put on the guitar. It reads the mic from
+the Vocals input.
+
+- **Vowel** — tracks your vowels (ah, ee, oo) and moves three filters on the
+  guitar. A talking wah.
+- **Vocoder** — 16 bands, more robotic.
+
+It is safe on speakers: only the mic's shape is used, never its level, so the
+mic hearing the guitar cannot build up into feedback. While it runs, your dry
+voice fades to the *Voice* knob so the room hears the guitar talking, not you
+twice.
+
+## Mixer
+
+Every instrument has a strip (volume, pan, mute, solo) and its own send to
+three buses:
+
+- **phones** — what you hear
+- **record** — what the recorder writes
+- **stream** — what Stream Out sends to Discord
+
+So vocals can go to Discord while the guitar only goes to your ears, or the
+other way round. Defaults send everything everywhere. The engine side is done;
+on screen so far the Vocals tab has *Level* and a *Discord* switch (voice in
+Stream Out or not). A full mixer screen comes with the home screen.
 
 ## Looper
 
@@ -75,14 +141,14 @@ One loop, unlimited overdubs, one undo — the hardware-pedal workflow.
 
 **Space** cycles: `REC → END REC → OVERDUB → PLAY → OVERDUB → …`
 
-The loop records *after* the effects, so it captures the tone you played. Undo
+The loop records the phones mix *after* the effects, so it captures every instrument as you heard it. Undo
 removes the last overdub. *Decay* below 100% makes older layers fade as you
 build. **½×** plays it back an octave down; **Rev** plays it backwards.
 
 ## Recorder
 
-**RECORD** writes a stereo WAV of everything you hear. With *also save DI*
-ticked it writes a second mono file of the raw guitar — same take, no
+**RECORD** writes a stereo WAV of the record bus (every instrument sent to
+it). With *also save DI* ticked it writes a second mono file of the raw guitar — same take, no
 processing — so you can re-amp it later through a different rig.
 Files land in `recordings/`.
 
@@ -104,7 +170,7 @@ capture. It is on by default.
 3. In Discord, share the **Tanin window** and enable sound for it.
 4. Leave Discord's Input and Output on the AudioBox as normal.
 
-Your friends hear the guitar through the screen share, and your voice through
+Your friends hear Tanin (guitar, and vocals if you send them to the stream bus) through the screen share, and your voice through
 Discord's normal mic path, at the same time. Your AudioBox mic stays fully
 available to Discord while Tanin is running — the driver is multi-client, so
 ASIO and Windows can use the interface simultaneously.
@@ -169,10 +235,11 @@ turned off; it exists so a feedback loop can't hurt your ears.
 .venv\Scripts\python.exe tools\harness.py
 ```
 
-33 offline checks covering bypass transparency, block-size invariance,
+Offline checks covering bypass transparency, block-size invariance,
 sample-accurate delay time, feedback stability, mid-stream parameter changes,
 looper record/overdub/undo, tuner accuracy against synthesised tones,
-distortion aliasing, the CPU budget, and stream-out clock drift. Run it before changing any DSP —
+distortion aliasing, the CPU budget, stream-out clock drift, every slot effect,
+the instrument and mixer engine, auto-tune pitch accuracy, and the talkbox. Run it before changing any DSP —
 audio bugs do not raise exceptions, they just quietly sound wrong.
 
 Layout:
@@ -181,12 +248,18 @@ Layout:
 amprack/
   dsp/core.py     biquads, delay lines, oversampling, smoothing
   dsp/blocks.py   the effects
-  dsp/chain.py    signal routing
+  dsp/chain.py    guitar signal routing
+  dsp/fx/         slot effects (wah, octave, talkbox, ...) and slot racks
+  dsp/autotune.py pitch detection + real-time PSOLA shifter
+  dsp/vocal_blocks.py  de-esser, vocal EQ, saturation, doubler
+  instrument.py   the Instrument interface every instrument implements
+  instruments/    guitar.py, vocals.py (piano next)
+  mixer.py        per-instrument strips and sends to phones / record / stream
   engine.py       stream, callback, device handling
   looper.py       recording/overdub state machine
   recorder.py     ring buffer + background WAV writer
   tuner.py        NSDF pitch detection
-  ui/             knobs, meters, pedal cards, main window
+  ui/             knobs, meters, pedal cards, slot racks, vocals tab, main window
 ```
 
 The audio callback allocates nothing that scales beyond one block, takes no

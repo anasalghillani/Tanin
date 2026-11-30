@@ -1,11 +1,11 @@
 # Tanin (طنين) — Handover
 
-A real-time guitar amp and pedalboard for Windows, built in Python. It's a standalone project and has nothing to do with Rocksmith. It started in a session rooted in the Rocksmith folder only because that's where the `realtime-audio-hook` skill lived.
+A real-time music rig for Windows, built in Python: guitar amp and pedalboard, vocals with auto-tune, a mic-controlled talkbox, a per-instrument mixer, looper and recorder, with piano and a multi-track Loop Station planned (see "Instrument suite" below). It's a standalone project and has nothing to do with Rocksmith. It started in a session rooted in the Rocksmith folder only because that's where the `realtime-audio-hook` skill lived.
 
 - **Location:** `%USERPROFILE%\Documents\AmpRack`
 - **Run:** `Tanin.cmd`, or `.venv\Scripts\python.exe run.py`
 - **List devices:** `.venv\Scripts\python.exe run.py --devices`
-- **Tests:** `.venv\Scripts\python.exe tools\harness.py`. This is **100/100 passing** and must stay green.
+- **Tests:** `.venv\Scripts\python.exe tools\harness.py`. This must stay green (136/136 on main after PR #7; PR #8 added the talkbox checks).
 - **GitHub:** https://github.com/anasalghillani/Tanin (public). Product name is **Tanin**;
   it was called AmpRack during development. The local folder is still `Documents\AmpRack`
   and the Python package is still `amprack` — renaming the folder breaks the venv's absolute
@@ -20,8 +20,9 @@ A real-time guitar amp and pedalboard for Windows, built in Python. It's a stand
 | Thing | Value |
 |---|---|
 | Interface | PreSonus **AudioBox USB 96**, ASIO driver installed (`AudioBox ASIO Driver`) |
-| Guitar | AudioBox **Input 1** (`ch0`) |
-| Mic | AudioBox **Input 2** (`ch1`). Discord uses it for voice. |
+| Mic | AudioBox **Input 1** (`ch0`). Discord uses it for voice; Tanin's Vocals and Talkbox read it too. |
+| Guitar | AudioBox **Input 2** (`ch1`) (swapped from the original setup, Nov 2026) |
+| Monitors | AudioBox speakers, so the mic hears the guitar (talkbox is speaker-safe) |
 | Discord voice | Input **and** output both on the AudioBox |
 | Python | 3.12 at `...\Programs\Python\Python312`, run via `py -3.12`. Plain `python` is the Store stub. |
 | Venv deps | numpy, scipy, sounddevice, soundfile, PySide6, numba |
