@@ -27,6 +27,7 @@ from .fx.slots import FxSlots
 MONO_ORDER = ("gate", "comp", "pre", "drive", "amp", "cab", "ir")
 STEREO_ORDER = ("loop", "mod", "delay", "reverb", "rack")
 SLOT_RACKS = ("pre", "loop", "rack")
+CHUNK = 256   # largest piece the chain processes at once, see Chain.process
 
 
 class Chain:
@@ -53,6 +54,7 @@ class Chain:
         self._in_gain = SmoothedParam(1.0)
         self.sr = 48000.0
         self.max_block = 512
+        self._big = np.zeros((2, 0))
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -63,6 +65,7 @@ class Chain:
             b.prepare(sr, max_block)
         self._in_gain.prepare(max_block)
         self._in_gain.snap(db2lin(self.input_gain_db))
+        self._big = np.zeros((2, self.max_block)) if self.max_block > CHUNK else np.zeros((2, 0))
 
     def reset(self) -> None:
         for b in self.blocks.values():
@@ -74,7 +77,28 @@ class Chain:
     # -- processing --------------------------------------------------------
 
     def process(self, mono_in: np.ndarray) -> np.ndarray:
-        """mono_in is (n,) float64. Returns (2, n) float64."""
+        """mono_in is (n,) float64. Returns (2, n) float64.
+
+        A driver buffer larger than CHUNK is run as CHUNK-sized pieces. The
+        modulation and delay blocks read their delay line before they write
+        it, so no delay can be shorter than the piece being processed: at a
+        2048-sample buffer a chorus's 8 ms centre delay became 43 ms and a
+        flanger turned into a slapback, i.e. the same preset sounded smeared
+        and detuned on a big buffer. In pieces of 256 every buffer size
+        sounds like a 256 one, and knob smoothing stays as quick."""
+        n = mono_in.shape[-1]
+        if n > CHUNK and n <= self._big.shape[1]:
+            out = self._big[:, :n]
+            peak = 0.0
+            for a in range(0, n, CHUNK):
+                b = min(n, a + CHUNK)
+                out[:, a:b] = self._process(mono_in[a:b])
+                peak = max(peak, self.input_peak)
+            self.input_peak = peak
+            return out
+        return self._process(mono_in)
+
+    def _process(self, mono_in: np.ndarray) -> np.ndarray:
         n = mono_in.shape[-1]
         self.input_peak = float(np.max(np.abs(mono_in))) if n else 0.0
 

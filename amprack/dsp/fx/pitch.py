@@ -252,13 +252,37 @@ class PitchShift(Effect):
         self._out.prepare(max_block)
         self._mix = SmoothedParam(1.0)
         self._mix.prepare(max_block)
+        # Pitch-synchronous voices (see dsp/shifter.py). One kernel per voice
+        # and channel. Without numba the kernel is far too slow for real
+        # time, and the plain delay-line voices below are used instead.
+        from .. import shifter as _sh
+        self._sync = _sh.HAVE_NUMBA
+        self._kern = []
+        if self._sync:
+            self._kern = [[_sh.PitchShifter(sr, max_block) for _ in range(self.channels)]
+                          for _ in range(2)]
+        self._vbuf = np.zeros((self.channels, max_block))
 
     def reset(self):
         self._line.reset()
         self._ph = [0.0, 0.0]
+        for voice in getattr(self, "_kern", ()):
+            for k in voice:
+                k.reset()
 
-    def _voice(self, k, ratio, win, n):
-        """Read one shifted voice. ``k`` selects the phase accumulator."""
+    def _voice(self, k, ratio, win, n, x=None):
+        """One shifted voice of ``x`` (channels, n). ``k`` selects the voice."""
+        if self._sync and x is not None:
+            out = np.empty((x.shape[0], n))
+            semis = 12.0 * math.log2(ratio)
+            for c in range(x.shape[0]):
+                kern = self._kern[k][c]
+                if kern.semitones != semis:
+                    kern.set_semitones(semis)
+                    if kern.st[4] > 0.0:        # WET_T: snap, the effect has its own mix
+                        kern.st[3] = 1.0
+                out[c] = kern.process(x[c], n)
+            return out
         inc = (1.0 - ratio) / win
         ph = (self._ph[k] + self._idx[:n] * inc) % 1.0
         self._ph[k] = (self._ph[k] + n * inc) % 1.0
@@ -281,19 +305,19 @@ class PitchShift(Effect):
         if model == "Detune":
             r1 = 2.0 ** (cents / 1200.0 if cents else 12.0 / 1200.0)
             r2 = 1.0 / r1
-            v1 = self._voice(0, r1, min(win, 0.025 * self.sr), n)
-            v2 = self._voice(1, r2, min(win, 0.025 * self.sr), n)
+            v1 = self._voice(0, r1, min(win, 0.025 * self.sr), n, x)
+            v2 = self._voice(1, r2, min(win, 0.025 * self.sr), n, x)
             if x.shape[0] == 2:
                 wet = np.stack((v1[0], v2[1]))
             else:
                 wet = (v1 + v2) * 0.75
         else:
             r1 = 2.0 ** (semi / 12.0 + cents / 1200.0)
-            wet = self._voice(0, r1, win, n)
+            wet = self._voice(0, r1, win, n, x)
             v2l = clampf(self.voice2, 0.0, 1.0)
             if v2l > 0.0:
                 r2 = 2.0 ** (clampf(self.semitones2, -36.0, 36.0) / 12.0)
-                wet = wet + self._voice(1, r2, win, n) * v2l
+                wet = wet + self._voice(1, r2, win, n, x) * v2l
             else:
                 self._ph[1] = 0.0
         self._out.set(_level_gain(self.level))

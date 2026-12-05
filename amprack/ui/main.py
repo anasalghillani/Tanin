@@ -43,6 +43,7 @@ from ..engine import (
     hostapi_name,
     is_asio,
     list_devices,
+    menu_devices,
     suggest_broadcast_device,
 )
 from ..tuner import detect_pitch, freq_to_note
@@ -604,10 +605,13 @@ class MainWindow(QMainWindow):
         self.out_combo.setMinimumWidth(330)
         self._inputs = list_devices("input")
         self._outputs = list_devices("output")
-        for d in self._inputs:
-            self.in_combo.addItem(f"[{d['api']}]  {d['name']}", d["index"])
-        for d in self._outputs:
-            self.out_combo.addItem(f"[{d['api']}]  {d['name']}", d["index"])
+        # Windows DirectSound devices on top, a gap, then the rest.
+        for combo, kind in ((self.in_combo, "input"), (self.out_combo, "output")):
+            for d in menu_devices(kind):
+                if d is None:
+                    combo.insertSeparator(combo.count())
+                else:
+                    combo.addItem(f"[{d['api']}]  {d['name']}", d["index"])
 
         self.ch_combo = QComboBox()
         self.sr_combo = QComboBox()
@@ -724,22 +728,23 @@ class MainWindow(QMainWindow):
         self.btn_asio_panel.setVisible(asio)
         self.excl_check.setVisible(not asio)
         self.out_combo.setEnabled(not asio)
-        self.bs_combo.setEnabled(not asio)
+        self.bs_combo.setEnabled(True)
         if asio:
             for i in range(self.out_combo.count()):
                 if self.out_combo.itemData(i) == dev:
                     self.out_combo.setCurrentIndex(i)
                     break
             self.api_hint.setText(
-                "ASIO: one driver handles input and output, and the buffer "
-                "size comes from the driver's own control panel. This is the "
-                "lowest-latency path on Windows — set the buffer to 128 or 256 "
-                "samples there, then press Start Audio.")
+                "ASIO: the lowest-latency path on Windows. Tanin asks the "
+                "driver for the buffer size picked here; if the driver only "
+                "takes it from its own control panel, set 128 or 256 samples "
+                "there, then press Start Audio.")
         else:
             self.api_hint.setText(
-                "WASAPI/WDM-KS: Tanin sets the buffer size. Exclusive mode "
-                "gives lower latency but takes sole control of the device. "
-                "If your interface has an ASIO driver, that will beat this.")
+                "DirectSound, MME, WASAPI, WDM-KS: Tanin sets the buffer "
+                "size. DirectSound and MME are the slowest (tens of ms even "
+                "at their best); WASAPI exclusive is quicker; if your "
+                "interface has an ASIO driver, that beats them all.")
 
     def _populate_broadcast_combo(self) -> None:
         keep = self.bcast_combo.currentData()
@@ -810,10 +815,10 @@ class MainWindow(QMainWindow):
                 self.in_meter.highlight = int(d)
 
     def _update_channel_combo(self) -> None:
-        idx = self.in_combo.currentIndex()
-        if idx < 0 or idx >= len(self._inputs):
+        dev = self.in_combo.currentData()
+        n = next((d["channels"] for d in self._inputs if d["index"] == dev), 0)
+        if n < 1:
             return
-        n = self._inputs[idx]["channels"]
         keep = self.ch_combo.currentIndex()
         self.ch_combo.clear()
         for c in range(n):
@@ -1065,6 +1070,8 @@ class MainWindow(QMainWindow):
 
     def _restart_audio(self) -> None:
         self._collect_device_settings()
+        self.engine.latency_mode = "tight"
+        self.engine.latency_relaxed = False
         err = self.engine.start()
         if err:
             self.audio_error.setText(
@@ -1240,6 +1247,7 @@ class MainWindow(QMainWindow):
 
     def _update_status(self) -> None:
         e = self.engine
+        e.relax_if_dropping()
         problems = []
         if e.xruns:
             problems.append(f"{e.xruns} dropouts")
@@ -1251,8 +1259,11 @@ class MainWindow(QMainWindow):
         if e.running:
             ms = e.stream_latency_ms
             col = theme.GREEN if ms < 14 else (theme.YELLOW if ms < 26 else theme.RED)
-            api = "ASIO" if e.using_asio else ("WASAPI excl" if e.exclusive
-                                               else "shared")
+            api = hostapi_name(e.input_device).replace("Windows ", "")
+            if api == "WASAPI":
+                api = "WASAPI excl" if e.exclusive else "WASAPI shared"
+            if e.latency_relaxed:
+                api += " (safe buffers)"
             text = f"●  {ms:.1f} ms  ·  {api}  ·  {e.active_blocksize}"
         else:
             col, text = theme.TEXT_FAINT, "●  audio stopped"

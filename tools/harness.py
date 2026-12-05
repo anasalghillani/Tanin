@@ -974,6 +974,8 @@ def main():
     run_fx_tests(check)
     from talkbox_tests import run_all as run_talkbox_tests  # noqa: E402
     run_talkbox_tests(check)
+    from tone_tests import run_all as run_tone_tests  # noqa: E402
+    run_tone_tests(check)
     dt = time.perf_counter() - t0
 
     print("\n" + "=" * 68)

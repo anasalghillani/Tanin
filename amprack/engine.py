@@ -294,6 +294,14 @@ class Engine:
         self.output_device = None
         self.exclusive = True         # WASAPI exclusive mode -> real latency
         self.using_asio = False
+        # Latency. "tight": ask the driver for the smallest buffering the
+        # chosen buffer size allows (see _latency_request). "safe": take
+        # PortAudio's own conservative default, as Tanin did before Dec 2026.
+        self.latency_mode = "tight"
+        self.latency_relaxed = False  # tight was dropping out; fell back to safe
+        self.asio_driver_buffer = 0   # what the driver's control panel is set to
+        self.latency_request = "low"  # what the open stream was asked for
+        self._started_at = 0.0
         self.monitor_dry = False
         self.rate_fallback: tuple[int, int] | None = None
         self.exclusive_fallback = False
@@ -539,38 +547,125 @@ class Engine:
         self.last_error = err
         return err
 
+    def _latency_request(self):
+        """What to ask PortAudio for, per direction, in seconds (or "low").
+
+        The delay you feel is almost all driver buffering; Tanin's own DSP
+        adds about 0.2 ms. PortAudio's "low" is not low on the older Windows
+        APIs: its DirectSound and MME defaults are well over 100 ms each way.
+        Asking for a figure tied to the buffer size instead brings those
+        down to a few tens of ms, and the Buffer setting then moves it.
+        WASAPI and everything outside Windows keep "low": there it already
+        is the device's own minimum period.
+        """
+        if self.latency_mode != "tight":
+            return "low"
+        b = self.active_blocksize / float(self.samplerate)
+
+        def one(dev):
+            api = hostapi_name(dev)
+            if api == "ASIO":
+                return b
+            if api == "Windows DirectSound":
+                return max(2.0 * b, 0.020)
+            if api == "MME":
+                return max(3.0 * b, 0.030)
+            if api == "Windows WDM-KS":
+                return max(b, 0.003)
+            return None
+
+        i, o = one(self.input_device), one(self.output_device)
+        if i is None and o is None:
+            return "low"
+        # sounddevice wants both or neither as numbers: fill the other side
+        # with the device's own low default.
+        def low(dev, kind):
+            try:
+                return float(sd.query_devices(dev)[f"default_low_{kind}_latency"])
+            except Exception:
+                return b
+        return (i if i is not None else low(self.input_device, "input"),
+                o if o is not None else low(self.output_device, "output"))
+
+    def _open(self, blocksize: int, latency) -> None:
+        """Size the DSP for ``blocksize`` and start a stream. Raises."""
+        self.active_blocksize = int(blocksize)
+        self._prepare()
+        si, so = self._extra_settings()
+        self.latency_request = latency
+        self.stream = sd.Stream(
+            samplerate=self.samplerate,
+            blocksize=self.active_blocksize,
+            device=(self.input_device, self.output_device),
+            channels=(self._in_channels, 2),
+            dtype="float32",
+            latency=latency,
+            callback=self._callback,
+            extra_settings=(si, so) if (si or so) else None,
+            finished_callback=self._on_finished,
+        )
+        self.stream.start()
+
+    def _close_quietly(self) -> None:
+        s, self.stream = self.stream, None
+        if s is not None:
+            try:
+                s.stop()
+                s.close()
+            except Exception:
+                pass
+
     def _try_start(self) -> str:
         self.stop()
         self.last_error = ""
         try:
             self.using_asio = is_asio(self.input_device)
+            self.asio_driver_buffer = 0
             if self.using_asio:
                 # ASIO is a single-device duplex API: one driver owns both
                 # directions. Pairing it with some other output silently fails
                 # or runs two clocks against each other.
                 self.output_device = self.input_device
                 probed = self._probe_asio_blocksize()
-                # The ASIO driver's own control panel owns this number. We
-                # report it rather than fight it, because PortAudio would
-                # otherwise adapt silently and add a buffer of latency.
-                self.active_blocksize = probed or self.blocksize
+                self.asio_driver_buffer = probed
+                opened = False
+                if (self.latency_mode == "tight" and probed
+                        and 0 < self.blocksize < probed):
+                    # The control panel is set larger than the buffer picked
+                    # here. Many drivers accept a size from the application
+                    # (it is how a DAW's buffer menu works): ask for ours.
+                    # A driver whose size is locked to its panel still opens,
+                    # but PortAudio then pads our small blocks up to the
+                    # driver's big ones, which is worse than using the big
+                    # size honestly. The latency it reports tells the two
+                    # apart.
+                    try:
+                        b = self.blocksize / float(self.samplerate)
+                        self._open(self.blocksize, (b, b))
+                        lat = self.stream.latency
+                        locked = 2.0 * probed / float(self.samplerate)
+                        if (lat[0] + lat[1]) < 0.6 * locked:
+                            opened = True
+                        else:
+                            self._close_quietly()
+                    except Exception:
+                        self._close_quietly()
+                if not opened:
+                    # The ASIO driver's own control panel owns this number.
+                    # We report it rather than fight it.
+                    self._open(probed or self.blocksize, "low")
             else:
                 self.active_blocksize = self.blocksize
-            self._prepare()
-            si, so = self._extra_settings()
-            self.stream = sd.Stream(
-                samplerate=self.samplerate,
-                blocksize=self.active_blocksize,
-                device=(self.input_device, self.output_device),
-                channels=(self._in_channels, 2),
-                dtype="float32",
-                latency="low",
-                callback=self._callback,
-                extra_settings=(si, so) if (si or so) else None,
-                finished_callback=self._on_finished,
-            )
-            self.stream.start()
+                want = self._latency_request()
+                try:
+                    self._open(self.blocksize, want)
+                except Exception:
+                    self._close_quietly()
+                    if want == "low":
+                        raise
+                    self._open(self.blocksize, "low")
             self.running = True
+            self._started_at = time.perf_counter()
             lat = self.stream.latency
             self.stream_latency_ms = (lat[0] + lat[1]) * 1000.0
             # Refcounting alone keeps the callback clean; a generational GC
@@ -584,9 +679,25 @@ class Engine:
         except Exception as exc:  # noqa: BLE001
             self.last_error = f"{type(exc).__name__}: {exc}"
             self.running = False
-            self.stream = None
+            self._close_quietly()
             gc.enable()
             return self.last_error
+
+    def relax_if_dropping(self) -> bool:
+        """Call a few times a second from the UI. If the tight latency
+        request is producing dropouts right after start (more than 12 in the
+        first 6 seconds), reopen once with the driver's conservative default
+        and remember it for this session. Returns True if it restarted.
+        ASIO is left alone: there the buffer is the user's explicit choice."""
+        if (not self.running or self.using_asio or self.latency_mode != "tight"
+                or self.latency_request == "low"):
+            return False
+        if time.perf_counter() - self._started_at > 6.0 or self.xruns <= 12:
+            return False
+        self.latency_mode = "safe"
+        self.latency_relaxed = True
+        self.start()
+        return True
 
     def stop(self) -> None:
         self.broadcast.stop()
@@ -1053,6 +1164,18 @@ def list_devices(kind: str) -> list[dict]:
         })
     out.sort(key=lambda d: (_sink_score(d["name"]), d["rank"], d["name"]))
     return out
+
+
+def menu_devices(kind: str) -> list[dict | None]:
+    """The device list as the pickers show it: Windows DirectSound devices
+    first, then ``None`` (draw a gap), then everything else in the usual
+    order. Either group may be empty, in which case there is no gap."""
+    devs = list_devices(kind)
+    first = [d for d in devs if d["api"] == "Windows DirectSound"]
+    rest = [d for d in devs if d["api"] != "Windows DirectSound"]
+    if first and rest:
+        return first + [None] + rest
+    return first + rest
 
 
 def _sink_score(name: str) -> int:
