@@ -202,7 +202,7 @@ class SlotRackCard(QFrame):
             return
         i = self._sel
         self.block.preload(i, t)          # build here, never on the audio thread
-        self.engine.post(lambda: self.block.set_type(i, t))
+        self.engine.post_call(self.block.set_type, i, t)
         # The swap lands on the next audio block; redraw after it.
         QTimer.singleShot(40, self._build_editor)
 

@@ -390,6 +390,31 @@ class Engine:
         else:
             fn()
 
+    def post_call(self, fn, *args) -> None:
+        """``post(lambda: fn(*args))`` without the lambda, so the window can
+        ask for it when the engine runs in its own process (``remote.py``):
+        a lambda cannot cross to another process, a method and plain
+        arguments can."""
+        self.post(lambda: fn(*args))
+
+    remote = False       # True on remote.RemoteEngine
+
+    @property
+    def api(self):
+        """This module's own functions (list_devices, hostapi_name, ...),
+        reachable the same way whether the engine is here or in its own
+        process."""
+        return sys.modules[__name__]
+
+    @property
+    def alive(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        """The app is closing."""
+        self.recorder.stop()
+        self.stop()
+
     def _drain_commands(self) -> None:
         """Run everything still queued. Control thread, stream not running."""
         while True:
@@ -1032,6 +1057,13 @@ class Engine:
 # --------------------------------------------------------------------------
 # Device discovery
 # --------------------------------------------------------------------------
+
+def device_name(device: int | None) -> str:
+    try:
+        return str(sd.query_devices(device)["name"])
+    except Exception:
+        return ""
+
 
 def hostapi_name(device: int | None) -> str:
     try:

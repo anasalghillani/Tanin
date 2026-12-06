@@ -10,3 +10,5 @@ settings.json
 recordings/
 # presets/: factory presets are regenerated from presets.py on first run
 presets/
+# logs/: the audio engine process log
+logs/

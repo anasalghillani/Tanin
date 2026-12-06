@@ -1,7 +1,8 @@
 """UI checks for the home screen and the settings menu (offscreen Qt).
 
-Audio never starts here: Engine.start is replaced so the window can be
-built on any machine, with or without an interface.
+Run twice: with the engine inside the window (Engine.start replaced, so no
+audio starts) and with the engine in its own process, as the app runs it
+(on the stand-in sound card, so no interface is needed).
 """
 
 from __future__ import annotations
@@ -16,6 +17,25 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def run_all(check) -> None:
+    old = {k: os.environ.get(k) for k in ("TANIN_AUDIO", "TANIN_FAKE_AUDIO")}
+    try:
+        os.environ["TANIN_AUDIO"] = "inprocess"
+        _run(check, "UI")
+        os.environ.pop("TANIN_AUDIO")
+        os.environ["TANIN_FAKE_AUDIO"] = "1"
+        _run(lambda name, ok, detail="": check(name, ok, detail), "UI (engine in its own process)")
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+
+def _run(check0, label: str) -> None:
+    def check(name, ok, detail=""):
+        check0(label + name[2:] if name.startswith("UI") else name, ok, detail)
+
     try:
         from PySide6.QtCore import Qt
         from PySide6.QtGui import QKeyEvent
@@ -37,6 +57,9 @@ def run_all(check) -> None:
         w = m.MainWindow()
         w.show()
         app.processEvents()
+        if "own process" in label:
+            check("UI: the window got the engine in its own process",
+                  bool(getattr(w.engine, "remote", False)))
         check("UI: Tanin opens on the home screen",
               w.pages.currentWidget() is w.home_page)
         check("UI: home has guitar, piano, vocals and loop cabinets",
