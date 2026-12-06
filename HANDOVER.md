@@ -59,7 +59,13 @@ amprack/
   ui/widgets.py     hand-painted Knob, PowerLED, LevelMeter (multi-channel, labelled),
                     LoopProgress, TunerDisplay, LoadIndicator
   ui/pedals.py      declarative KnobSpec/SelectSpec → PedalCard; IRCard subclass
-  ui/main.py        MainWindow: header, Audio Setup panel, I/O strip, board, transport
+  ui/main.py        MainWindow: three pages (home, rig, settings); rig = header,
+                    preset list, I/O strip, board, dock
+  ui/home.py        home screen: one arcade cabinet per instrument, each a mixer
+                    strip (on, input, meter, fader, mute, solo); keys 1-4 open
+  ui/pixel.py       pixel sprites + 5x7 pixel font, painted with QPainter
+  ui/settings_page.py  full-screen game-style settings menu (◀ value ▶ rows,
+                    arrows/Enter/Esc), wraps the real device widgets
   instrument.py     Instrument interface: prepare / process(mono, n) -> stereo /
                     snapshot / apply, enabled, input_channel (per instrument)
   instruments/      guitar.py (wraps dsp/chain.py), vocals.py (vocal chain +
