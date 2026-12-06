@@ -715,27 +715,14 @@ class Engine:
         after start (more than 12 in the first 6 seconds), reopen once with
         the driver's conservative default and remember it for this session.
 
-        ASIO: the buffer is the user's choice, but a buffer that loses audio
-        is nobody's choice. When more than 8 buffers are lost inside 4
-        seconds the block size is doubled (up to 1024) for this session;
-        ``buffer_stepped`` holds the new size so the UI can say so."""
+        ASIO is never reopened from here: its buffer is the user's choice
+        and changing it moves the driver's own control panel. Lost buffers
+        are only counted (``dropouts``) so the UI can say so."""
         if not self.running or self.latency_mode != "tight":
             return False
         now = time.perf_counter()
         if self.using_asio:
-            t, seen = self._drop_mark
-            if now - t < 4.0:
-                return False
-            lost = self.dropouts - seen
-            self._drop_mark = (now, self.dropouts)
-            cur = int(self.active_blocksize or self.blocksize)
-            if lost <= 8 or cur >= 1024:
-                return False
-            self.blocksize = min(1024, cur * 2)
-            self.buffer_stepped = self.blocksize
-            self.latency_relaxed = True
-            self.start()
-            return True
+            return False
         if self.latency_request == "low":
             return False
         if now - self._started_at > 6.0 or self.xruns <= 12:
