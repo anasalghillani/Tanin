@@ -18,6 +18,7 @@ from __future__ import annotations
 import gc
 import math
 import os
+import sys
 import time
 from collections import deque
 
@@ -37,6 +38,7 @@ from .mixer import BUSES, Mixer
 from .recorder import Recorder
 from .tuner import InputRing
 
+TIGHT_SWITCH = 0.0005     # seconds: interpreter hand-over while audio runs
 BLOCK_SIZES = (64, 96, 128, 192, 256, 384, 512)
 SAMPLE_RATES = (44100, 48000, 96000)
 
@@ -328,6 +330,12 @@ class Engine:
         self.running = False
         self.last_error = ""
         self.xruns = 0
+        self.late_blocks = 0          # callbacks that arrived a buffer late
+        self.dropouts_total = 0       # xruns + late blocks since the app started
+        self.buffer_stepped = 0       # block size picked after dropouts (0: none)
+        self._last_cb = 0.0
+        self._drop_mark = (0.0, 0)
+        self._switch_interval = None
         self.callback_errors = 0
         self.last_callback_exc = ""
         self.load = 0.0               # 0..1 fraction of the block deadline used
@@ -630,7 +638,7 @@ class Engine:
                 self.asio_driver_buffer = probed
                 opened = False
                 if (self.latency_mode == "tight" and probed
-                        and 0 < self.blocksize < probed):
+                        and 0 < self.blocksize != probed):
                     # The control panel is set larger than the buffer picked
                     # here. Many drivers accept a size from the application
                     # (it is how a DAW's buffer menu works): ask for ours.
@@ -644,7 +652,9 @@ class Engine:
                         self._open(self.blocksize, (b, b))
                         lat = self.stream.latency
                         locked = 2.0 * probed / float(self.samplerate)
-                        if (lat[0] + lat[1]) < 0.6 * locked:
+                        # (A size above the panel's, asked for after
+                        # dropouts, is kept whatever the driver reports.)
+                        if self.blocksize > probed or (lat[0] + lat[1]) < 0.6 * locked:
                             opened = True
                         else:
                             self._close_quietly()
@@ -666,6 +676,15 @@ class Engine:
                     self._open(self.blocksize, "low")
             self.running = True
             self._started_at = time.perf_counter()
+            self._drop_mark = (self._started_at, 0)
+            # Python hands the interpreter from thread to thread every 5 ms
+            # by default: as long as a whole 256-sample buffer. A window that
+            # is busy drawing then makes the audio callback wait out a full
+            # buffer and the driver plays a gap. Half a millisecond keeps the
+            # callback's wait far inside its deadline.
+            if self._switch_interval is None and sys.getswitchinterval() > TIGHT_SWITCH:
+                self._switch_interval = sys.getswitchinterval()
+                sys.setswitchinterval(TIGHT_SWITCH)
             lat = self.stream.latency
             self.stream_latency_ms = (lat[0] + lat[1]) * 1000.0
             # Refcounting alone keeps the callback clean; a generational GC
@@ -683,16 +702,43 @@ class Engine:
             gc.enable()
             return self.last_error
 
+    @property
+    def dropouts(self) -> int:
+        """Buffers lost since the stream last started."""
+        return self.xruns + self.late_blocks
+
     def relax_if_dropping(self) -> bool:
-        """Call a few times a second from the UI. If the tight latency
-        request is producing dropouts right after start (more than 12 in the
-        first 6 seconds), reopen once with the driver's conservative default
-        and remember it for this session. Returns True if it restarted.
-        ASIO is left alone: there the buffer is the user's explicit choice."""
-        if (not self.running or self.using_asio or self.latency_mode != "tight"
-                or self.latency_request == "low"):
+        """Call a few times a second from the UI. Returns True if it
+        restarted the stream.
+
+        Not ASIO: if the tight latency request is producing dropouts right
+        after start (more than 12 in the first 6 seconds), reopen once with
+        the driver's conservative default and remember it for this session.
+
+        ASIO: the buffer is the user's choice, but a buffer that loses audio
+        is nobody's choice. When more than 8 buffers are lost inside 4
+        seconds the block size is doubled (up to 1024) for this session;
+        ``buffer_stepped`` holds the new size so the UI can say so."""
+        if not self.running or self.latency_mode != "tight":
             return False
-        if time.perf_counter() - self._started_at > 6.0 or self.xruns <= 12:
+        now = time.perf_counter()
+        if self.using_asio:
+            t, seen = self._drop_mark
+            if now - t < 4.0:
+                return False
+            lost = self.dropouts - seen
+            self._drop_mark = (now, self.dropouts)
+            cur = int(self.active_blocksize or self.blocksize)
+            if lost <= 8 or cur >= 1024:
+                return False
+            self.blocksize = min(1024, cur * 2)
+            self.buffer_stepped = self.blocksize
+            self.latency_relaxed = True
+            self.start()
+            return True
+        if self.latency_request == "low":
+            return False
+        if now - self._started_at > 6.0 or self.xruns <= 12:
             return False
         self.latency_mode = "safe"
         self.latency_relaxed = True
@@ -719,6 +765,9 @@ class Engine:
         # "recording", and the next start() would resize the ring under the
         # writer thread. Stopped after the stream so the last block is kept.
         self.recorder.stop()
+        if self._switch_interval is not None:
+            sys.setswitchinterval(self._switch_interval)
+            self._switch_interval = None
         if not gc.isenabled():
             gc.enable()
             gc.unfreeze()
@@ -759,6 +808,8 @@ class Engine:
         self._outs = [None] * len(self.instruments)
         self._deadline = n / sr
         self.xruns = 0
+        self.late_blocks = 0
+        self._last_cb = 0.0
         self.callback_errors = 0
         self.blocks_processed = 0
         self.peak_load = 0.0
@@ -782,6 +833,16 @@ class Engine:
                 if status.input_underflow or status.output_underflow or \
                         status.input_overflow or status.output_overflow:
                     self.xruns += 1
+                    self.dropouts_total += 1
+            # ASIO calls once per driver buffer, evenly. A call that arrives
+            # most of a buffer late means the last one overran or had to wait
+            # for the interpreter: the driver played a gap, and it rarely
+            # flags that itself.
+            if self.using_asio and self._last_cb and \
+                    t0 - self._last_cb > 1.75 * self._deadline:
+                self.late_blocks += 1
+                self.dropouts_total += 1
+            self._last_cb = t0
 
             # Drain queued structural changes. Bounded so a UI that spams
             # commands cannot stretch one block indefinitely.

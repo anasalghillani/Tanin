@@ -1073,6 +1073,7 @@ class MainWindow(QMainWindow):
         self._collect_device_settings()
         self.engine.latency_mode = "tight"
         self.engine.latency_relaxed = False
+        self.engine.buffer_stepped = 0
         err = self.engine.start()
         if err:
             self.audio_error.setText(
@@ -1263,7 +1264,9 @@ class MainWindow(QMainWindow):
             api = hostapi_name(e.input_device).replace("Windows ", "")
             if api == "WASAPI":
                 api = "WASAPI excl" if e.exclusive else "WASAPI shared"
-            if e.latency_relaxed:
+            if e.buffer_stepped:
+                api += " (buffer raised after dropouts)"
+            elif e.latency_relaxed:
                 api += " (safe buffers)"
             text = f"●  {ms:.1f} ms  ·  {api}  ·  {e.active_blocksize}"
         else:
