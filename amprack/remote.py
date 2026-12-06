@@ -41,6 +41,12 @@ import time
 import numpy as np
 
 KEY_ENV = "TANIN_ENGINE_KEY"
+CALL_TIMEOUT = 180.0
+# Parts of the engine that are always there and always objects, so the window
+# can name them without asking first. Anything that can be None (a slot's
+# effect) must NOT be here: the window has to see the None.
+FIXED_PARTS = frozenset({"chain", "looper", "recorder", "mixer", "metronome", "broadcast",
+                         "guitar", "vocals", "autotune"})
 _PLAIN = (type(None), bool, int, float, str, bytes, np.generic, np.ndarray)
 
 
@@ -75,7 +81,7 @@ def is_plain(v, depth: int = 0) -> bool:
 def _encode(v):
     if isinstance(v, Proxy):
         return Ref(object.__getattribute__(v, "_path"))
-    if isinstance(v, (list, tuple)):
+    if isinstance(v, (list, tuple, set, frozenset)):
         return type(v)(_encode(x) for x in v)
     if isinstance(v, dict):
         return {k: _encode(x) for k, x in v.items()}
@@ -98,15 +104,13 @@ class Proxy:
         if name.startswith("__") and name.endswith("__"):
             raise AttributeError(name)
         link, path = self._link, self._path + (("a", name),)
-        if path in link.stable:
-            return Proxy(link, path)
+        if name in FIXED_PARTS and all(k == "a" and x in FIXED_PARTS for k, x in self._path):
+            return Proxy(link, path)       # engine.chain, engine.vocals.autotune: no need to ask
         kind, val = link.request("get", path)
         if kind == "val":
             return val
         if kind == "noattr":
             raise AttributeError(name)
-        if val:                       # an object that will always be an object
-            link.stable.add(path)
         return Proxy(link, path)
 
     def __setattr__(self, name: str, value) -> None:
@@ -114,22 +118,20 @@ class Proxy:
 
     def __getitem__(self, key):
         path = self._path + (("i", key),)
-        if path in self._link.stable:
-            return Proxy(self._link, path)
         kind, val = self._link.request("get", path)
         if kind == "val":
             return val
         if kind == "noattr":
             raise KeyError(key)
-        if val:
-            self._link.stable.add(path)
         return Proxy(self._link, path)
 
     def __setitem__(self, key, value) -> None:
         self._link.request("set", self._path + (("i", key),), _encode(value))
 
     def __call__(self, *args, **kw):
-        kind, val = self._link.request("call", self._path, _encode(args), _encode(kw))
+        # a call may open the sound card (start): a driver can take its time
+        kind, val = self._link.request("call", self._path, _encode(args), _encode(kw),
+                                       timeout=CALL_TIMEOUT)
         return val if kind == "val" else Proxy(self._link, (("h", val),))
 
     def __len__(self) -> int:
@@ -173,7 +175,6 @@ class Link:
     def __init__(self, recordings_dir: str):
         from multiprocessing.connection import Listener
 
-        self.stable: set = set()
         self.lock = threading.RLock()
         self.conn = None
         self.proc = None
@@ -184,7 +185,7 @@ class Link:
         env = dict(os.environ)
         env[KEY_ENV] = key.hex()
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        env["PYTHONPATH"] = root + os.pathsep + env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = os.pathsep.join(x for x in (root, env.get("PYTHONPATH", "")) if x)
         proc = subprocess.Popen(server_command(listener.address), env=env, cwd=root,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -267,7 +268,9 @@ class Link:
             name, text = val
             cls = {"AttributeError": AttributeError, "KeyError": KeyError,
                    "IndexError": IndexError, "ValueError": ValueError,
-                   "TypeError": TypeError}.get(name, RuntimeError)
+                   "TypeError": TypeError, "OSError": OSError,
+                   "FileNotFoundError": FileNotFoundError,
+                   "PermissionError": PermissionError}.get(name, RuntimeError)
             raise cls(text)
         return kind, val
 

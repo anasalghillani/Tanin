@@ -90,16 +90,8 @@ class Server:
         return v
 
     @staticmethod
-    def _stable(o) -> bool:
-        """Will this path always name an object (never a number or None)?"""
-        if callable(o) or type(o).__module__ == "builtins" and isinstance(o, type(sys)):
-            return True
-        return (type(o).__module__ or "").startswith("amprack")
-
-    def answer(self, o):
-        if is_plain(o):
-            return ("val", o)
-        return ("obj", self._stable(o))
+    def answer(o):
+        return ("val", o) if is_plain(o) else ("obj", None)
 
     # -- requests ------------------------------------------------------------
 
@@ -134,8 +126,7 @@ class Server:
         if op == "len":
             return ("val", len(self.resolve(msg[1])))
         if op == "iter":
-            return ("val", [self.answer(x) if is_plain(x) else ("obj", False)
-                            for x in list(self.resolve(msg[1]))])
+            return ("val", [self.answer(x) for x in list(self.resolve(msg[1]))])
         if op == "contains":
             return ("val", self.decode(msg[2]) in self.resolve(msg[1]))
         raise ValueError(f"unknown request {op!r}")
@@ -144,7 +135,10 @@ class Server:
         while True:
             try:
                 if not self.conn.poll(0.5):
-                    self.tick()
+                    try:
+                        self.tick()
+                    except Exception:  # noqa: BLE001 - the log must never end the sound
+                        self.log.exception("tick failed")
                     continue
                 msg = self.conn.recv()
             except (EOFError, OSError):
@@ -164,6 +158,12 @@ class Server:
                 self.conn.send(reply)
             except (EOFError, OSError):
                 break
+            except Exception as exc:  # noqa: BLE001 - an answer that cannot be sent
+                self.log.exception("could not send the answer to %r", msg[:2])
+                try:
+                    self.conn.send(("exc", (type(exc).__name__, str(exc))))
+                except Exception:  # noqa: BLE001
+                    break
         try:
             self.engine.recorder.stop()
             self.engine.stop()
@@ -220,7 +220,15 @@ def main(address: str) -> int:
         return 3
     log.info("engine process up (pid %d)", os.getpid())
     conn.send(("ready", os.getpid()))
-    server.serve()
+    try:
+        server.serve()
+    except Exception:  # noqa: BLE001
+        log.exception("engine process failed")
+        try:
+            server.engine.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        return 4
     log.info("engine process down")
     return 0
 
