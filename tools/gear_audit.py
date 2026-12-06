@@ -7,9 +7,10 @@ files, as extracted from song packages), and reports:
   * every knob name per gear key with the min and max value seen, and which
     Tanin control it lands on (or "unmatched").
 
-The knob ranges are what ``KNOB_OVERRIDES`` in ``amprack/gearmap.py`` needs:
-pedal knob ranges are not documented anywhere public, so run this on real
-tone files and add an override wherever a range is not 0-100.
+The knob ranges show whether a key or knob needs an entry in the tables of
+``amprack/gearmap.py`` (anything printed as MISSING, guessed or unmatched):
+the tables cover the game's gear as of Dec 2026, so this mostly finds gear
+from later song packs.
 
 Usage:
     .venv\\Scripts\\python.exe tools\\gear_audit.py <folder> [--json out.json]
@@ -118,7 +119,7 @@ def audit(folder):
 
     report = {"tones": tones, "gear": {}}
     for key in sorted(seen):
-        if key.startswith(("Amp_", "DI_Amp")):
+        if key.startswith(("Amp_", "DI_Amp", "Bass_Amp")):
             m, exact = gearmap.lookup_amp(key)
             target, cls = f"amp {m}", None
         elif "Cab" in key:
@@ -132,15 +133,13 @@ def audit(folder):
                 t, m, _, exact = hit
                 target, cls = f"{t} {m}", FX_TYPES[t]
         kinfo = {}
-        idx = gearmap._param_index(cls) if cls else {}
         for kn, (lo, hi, n) in sorted(knobs[key].items()):
             if cls is not None:
-                p = idx.get(gearmap.knob_suffix(kn))
-                if p is None and cls.TYPE == "geq":
-                    p = gearmap._geq_band(cls, hit[1], kn)
-                dest = p.name if p is not None else "unmatched"
-            elif key.startswith(("Amp_", "DI_Amp")):
-                dest = gearmap.AMP_KNOBS.get(gearmap.knob_suffix(kn), "unmatched")
+                dest = gearmap.knob_target(key, kn)
+            elif key.startswith(("Amp_", "DI_Amp", "Bass_Amp")):
+                suf = gearmap.knob_suffix(kn)
+                dest = gearmap.AMP_KNOBS.get(
+                    suf, "ignored" if suf in gearmap._AMP_QUIET else "unmatched")
             else:
                 dest = "-"
             kinfo[kn] = {"min": lo, "max": hi, "count": n, "to": dest}

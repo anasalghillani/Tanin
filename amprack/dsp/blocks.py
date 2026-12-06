@@ -1246,7 +1246,7 @@ class Output(Block):
             mid = (x[0] + x[1]) * 0.5
             side = (x[0] - x[1]) * 0.5 * w
             x = np.stack((mid + side, mid - side))
-        self._g.set(db2lin(clampf(self.volume_db, -60.0, 12.0)))
+        self._g.set(db2lin(clampf(self.volume_db, -60.0, 24.0)))
         y = x * self._g.ramp(n)
 
         # Brick-wall safety limiter. Not a tone control -- it exists so a

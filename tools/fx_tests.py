@@ -581,41 +581,76 @@ def test_gearmap(check):
     bad = gearmap.known_targets_ok()
     check("every amp, cab, mic and effect the mapping table names exists in Tanin",
           not bad, "; ".join(bad[:4]))
-    missing = [k for k in gearmap.FX_MAP if gearmap.lookup_fx(k) is None]
+    missing = [k for k in gearmap.FX_GEAR if gearmap.lookup_fx(k) is None]
     check("every known pedal and rack key maps to an effect", not missing,
           ", ".join(missing[:5]))
 
     tone = {"GearList": {
         "Amp": {"Key": "Amp_MarshallJCM800",
-                "Knobs": {"Amp_Gain": 72, "Amp_Bass": 40, "Amp_Mid": 65,
-                          "Amp_Treble": 55, "Amp_Presence": 50, "Amp_Volume": 60}},
-        "Cabinet": {"Key": "Cab_BT412C_Ribbon_Edge"},
-        "PrePedal1": {"Key": "Pedal_UKWah", "Knobs": {"Pedal_UKWah_Sensitivity": 70}},
-        "PrePedal2": {"Key": "Pedal_FuzzWasHe", "Knobs": {"Pedal_FuzzWasHe_Fuzz": 80,
-                                                          "Pedal_FuzzWasHe_Volume": 50}},
-        "PostPedal1": {"Key": "Pedal_ShaverPhaser", "Knobs": {"Pedal_ShaverPhaser_Rate": 30}},
-        "Rack1": {"Key": "Rack_StudioTapeDelay", "Knobs": {"Rack_StudioTapeDelay_Time": 380,
-                                                           "Rack_StudioTapeDelay_Mix": 25}},
-        "Rack2": {"Key": "Pedal_TubeSpring", "Knobs": {"Pedal_TubeSpring_Mix": 30}},
-        "Rack3": {"Key": "Pedal_EQ5", "Knobs": {"Pedal_EQ5_800": 4}},
+                "KnobValues": {"Amp_MarshallJCM800_Gain": 72, "Amp_MarshallJCM800_Bass": 40,
+                               "Amp_MarshallJCM800_Mid": 65, "Amp_MarshallJCM800_Treble": 55,
+                               "Amp_MarshallJCM800_Pres": 50}},
+        "Cabinet": {"Key": "Cab_Marshall1960AX_Ribbon_Edge"},
+        "PrePedal1": {"Key": "Pedal_UKWah", "KnobValues": {"Pedal_UKWah_Auto": 0,
+                                                           "Pedal_UKWah_Pedal": 100}},
+        "PrePedal2": {"Key": "Pedal_FuzzWasHe", "KnobValues": {"Pedal_FuzzWasHe_Gain": 100}},
+        "PrePedal3": {"Key": "Pedal_MultiPitch", "KnobValues": {"Pedal_MultiPitch_Pitch1": 7,
+                                                                "Pedal_MultiPitch_Mix": 50}},
+        "PostPedal1": {"Key": "Pedal_Chorus", "KnobValues": {"Pedal_Chorus_Rate": 2,
+                                                             "Pedal_Chorus_Depth": 30}},
+        "Rack1": {"Key": "Pedal_AnalogueDelay", "KnobValues": {
+            "Pedal_AnalogueDelay_Time": 90, "Pedal_AnalogueDelay_Feedback": 92,
+            "Pedal_AnalogueDelay_Mix": 55}},
+        "Rack2": {"Key": "Pedal_TubeSpring", "KnobValues": {"Pedal_TubeSpring_Mix": 100}},
+        "Rack3": {"Key": "Pedal_EQ5", "KnobValues": {"Pedal_EQ5_750": 4}},
         "Rack4": {"Key": "Pedal_NotAThing"},
     }}
     pre, notes = gearmap.tone_to_preset(tone)
     amp = pre["amp"]
+    p = pre["pre"]["slots"]
     r = pre["rack"]["slots"]
-    ok = (amp["model"] == "Brit 800" and abs(amp["gain"] - 0.72) < 1e-9
-          and pre["cab"]["mic"] == "Ribbon" and pre["gate"]["enabled"]
-          and pre["pre"]["slots"][0]["type"] == "wah"
-          and pre["pre"]["slots"][0]["params"]["source"] == "Envelope"
-          and pre["pre"]["slots"][1]["params"]["model"] == "Si Fuzz"
-          and abs(pre["pre"]["slots"][1]["params"]["gain"] - 0.8) < 1e-9
-          and r[0]["params"]["time_ms"] == 380.0
-          and abs(r[0]["params"]["mix"] - 0.25) < 1e-9
+    cho = pre["loop"]["slots"][0]["params"]
+    ok = (amp["model"] == "Brit 800" and 0.5 < amp["gain"] < 0.72
+          and abs(amp["bass"] - 0.40) < 1e-9 and abs(amp["presence"] - 0.5) < 1e-9
+          and pre["cab"]["model"] == "4x12 Greenback" and pre["cab"]["mic"] == "Ribbon"
+          and pre["gate"]["enabled"]
+          and p[0]["type"] == "wah" and p[0]["params"]["source"] == "Fixed"
+          and p[0]["params"]["position"] == 1.0
+          and p[1]["params"]["model"] == "Si Fuzz" and 0.8 < p[1]["params"]["gain"] <= 0.9
           and r[1]["params"]["model"] == "Tank"
           and r[2]["params"]["b3"] == 4.0
           and any("Pedal_NotAThing" in n for n in notes))
     check("a full song tone translates: amp knobs, cab mic, pedals, rack, EQ band",
           ok, "" if ok else str(pre)[:300])
+    # The knobs that are not 0-100. These were the out-of-tune and muddy ones.
+    ok = (p[2]["params"]["semitones"] == 7.0 and p[2]["params"]["mix"] < 0.51
+          and cho["rate"] == 2.0
+          and r[0]["params"]["time_ms"] == 90.0
+          and r[0]["params"]["feedback"] < 0.8 and r[0]["params"]["mix"] < 0.35
+          and r[1]["params"]["mix"] < 0.45)
+    check("pitch in semitones, rate in Hz, time in ms; feedback and wet mixes tamed",
+          ok, f"{p[2]['params']} {cho} {r[0]['params']} {r[1]['params']}")
+    fast, _ = gearmap.tone_to_preset({"GearList": {"PrePedal1": {
+        "Key": "Pedal_Chorus", "KnobValues": {"Pedal_Chorus_Rate": 8,
+                                              "Pedal_Chorus_Depth": 100}}}})
+    fp = fast["pre"]["slots"][0]["params"]
+    from amprack.dsp.fx.mod import CHORUS_VOICES
+    cents = 1200 * math.log2(1 + 2 * math.pi * fp["rate"] * fp["depth"]
+                             * CHORUS_VOICES[fp["model"]][2] * 1e-3)
+    check("a fast, deep chorus is held to a chorus pedal's detune (<= 30 cents)",
+          cents <= 30.0, f"{cents:.1f} cents")
+    dflt, _ = gearmap.tone_to_preset({"GearList": {"Rack1": {"Key": "Rack_StudioVerb"}}})
+    dv = dflt["rack"]["slots"][0]["params"]
+    check("a knob the tone leaves out takes the game's default, not Tanin's",
+          dv["model"] == "Hall" and 0.1 < dv["mix"] < 0.25 and 0.5 < dv["decay"] < 0.7,
+          str(dv))
+    cabs = {"Cab_AT0112C_57_Cone": "1x12 Open", "Cab_CS1515C_Tube_Edge": "2x15 Jazz",
+            "Cab_GB412CMKIII_Condenser_OffAxis": "4x12 Modern",
+            "Bass_Cab_AT810BC_57_Cone": "8x10 Bass", "Cab_Gramophone_57_Cone": "Gramophone"}
+    bad = [k for k, v in cabs.items() if gearmap.lookup_cab(k)[0] != v
+           or not gearmap.lookup_cab(k)[3]]
+    check("cabinet keys resolve by speaker model, with mic and position", not bad,
+          ", ".join(bad))
 
     c = Chain()
     c.prepare(SR, 256)

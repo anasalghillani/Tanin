@@ -112,6 +112,19 @@ the guitar, so the guitar UI is unchanged. Vocals default **off**, on In 2.
 - Tried replacing scipy `lfilter` with a numba kernel: only 4% saved, not
   bit-exact, reverted. The cost is spread over many small numpy calls.
 
+## Song tones and latency rework (Dec 2026)
+
+Anas reported Play-Along tones as muddy and out of tune while Tanin's own presets were fine. Measured causes and fixes:
+
+- `amprack/gearmap.py` v2: every game amp (63), pedal/rack unit (100) and cabinet (58) has a table entry written from the real controls (name, unit, range). Before, every knob was read as 0-100: a pitch pedal at +7 semitones landed on -20, a 90 ms delay on 0.8 s, Feedback 92 ran away, reverb Mix 50 was a wash, and half the cabinet keys fell back to a default. A knob a tone leaves out takes the game's default.
+- `amprack/levelmatch.py`: plays a reference chord through a mapped preset offline and sets `output.volume_db` so every tone lands on the same loudness (BS.1770). Tanin's amps are 25 dB apart otherwise. Play-Along calls it for each song tone.
+- `amprack/dsp/shifter.py`: pitch-synchronous shifter (from RSTune, via Play-Along). The Pitch Shifter effect runs on it when numba is present; the old fixed-window voices put the strongest partial up to a semitone off (+12 on G3 was 112 cents flat). Raised-cosine crossfade, not sine: sine windows gave 3 dB of tremor on every held note.
+- `Chain.process` runs driver buffers over 256 samples in 256-sample pieces, so the old chorus/flanger/delay blocks no longer stretch their delays at a 1024/2048 buffer.
+- `tools/tone_lab.py` measures mud, chord roughness, pitch, wobble and loudness of any preset; `tools/tone_tests.py` pins the above in the harness.
+- Latency: Tanin's DSP adds about 0.2 ms; the rest is driver buffering. `Engine._latency_request` asks DirectSound for 20 ms, MME 30 ms, WDM-KS and ASIO one buffer per direction (PortAudio's "low" defaults for DirectSound/MME are 90 ms and more). On ASIO the engine first asks the driver for the buffer picked in Tanin and only falls back to the control panel's size if the driver is locked to it. `relax_if_dropping()` (polled by the UI) reopens once with safe buffers if a tight request crackles.
+- Device pickers list Windows DirectSound first, a gap, then the rest (`menu_devices`), at Anas's request. The default pick is unchanged (ASIO/WASAPI first).
+- Not verified on Windows hardware yet: the ASIO buffer request and the DirectSound/MME/WDM-KS latency figures. Check the header latency on the PC.
+
 ## Hard-won facts. Don't re-learn these.
 
 1. **ASIO only appears if `SD_ENABLE_ASIO` is set *before* sounddevice is imported.** It's now set in `amprack/__init__.py` and in `run.py`. If anything imports sounddevice first, ASIO vanishes silently and the app falls back to WASAPI at about 45 ms. In ad-hoc test scripts, `import amprack` comes first.
