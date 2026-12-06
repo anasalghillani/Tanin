@@ -1166,16 +1166,39 @@ def list_devices(kind: str) -> list[dict]:
     return out
 
 
+def best_devices(devs: list[dict]) -> list[dict]:
+    """The lowest-delay choice in a device list: every real ASIO device when
+    there is one, otherwise the single best WASAPI or WDM-KS device. Virtual
+    cables and streaming sinks never count."""
+    real = [d for d in devs if _sink_score(d["name"]) == 2 and d["rank"] <= 2]
+    if not real:
+        return []
+    top = min(d["rank"] for d in real)
+    best = sorted((d for d in real if d["rank"] == top), key=lambda d: d["name"])
+    return best if top == 0 else best[:1]
+
+
 def menu_devices(kind: str) -> list[dict | None]:
-    """The device list as the pickers show it: Windows DirectSound devices
-    first, then ``None`` (draw a gap), then everything else in the usual
-    order. Either group may be empty, in which case there is no gap."""
+    """The device list as the pickers show it: the lowest-delay choice
+    (marked ``best``), then the Windows DirectSound devices, then ``None``
+    (draw a gap), then everything else in the usual order. With nothing on
+    top there is no gap."""
     devs = list_devices(kind)
+    best = best_devices(devs)
+    picked = {d["index"] for d in best}
     first = [d for d in devs if d["api"] == "Windows DirectSound"]
-    rest = [d for d in devs if d["api"] != "Windows DirectSound"]
-    if first and rest:
-        return first + [None] + rest
-    return first + rest
+    rest = [d for d in devs
+            if d["api"] != "Windows DirectSound" and d["index"] not in picked]
+    top = [dict(d, best=True) for d in best] + first
+    if top and rest:
+        return top + [None] + rest
+    return top + rest
+
+
+def menu_label(d: dict) -> str:
+    """What a picker shows for one device."""
+    tag = "  \u2014 lowest delay" if d.get("best") else ""
+    return f"[{d['api']}]  {d['name']}{tag}"
 
 
 def _sink_score(name: str) -> int:

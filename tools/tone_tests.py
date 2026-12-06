@@ -195,14 +195,20 @@ def test_devices_and_latency(check):
     try:
         menu = eng.menu_devices("input")
         gap = menu.index(None)
-        ok = (gap == 2 and all(d["api"] == "Windows DirectSound" for d in menu[:gap])
-              and all(d["api"] != "Windows DirectSound" for d in menu[gap + 1:])
+        top = menu[:gap]
+        rest_usual = [d["index"] for d in eng.list_devices("input")
+                      if d["api"] not in ("Windows DirectSound", "ASIO")]
+        ok = (gap == 3 and top[0]["api"] == "ASIO" and top[0].get("best")
+              and "lowest delay" in eng.menu_label(top[0])
+              and all(d["api"] == "Windows DirectSound" for d in top[1:])
               and len(menu) == len(devs) + 1
-              and [d["index"] for d in menu[gap + 1:]]
-              == [d["index"] for d in eng.list_devices("input")
-                  if d["api"] != "Windows DirectSound"])
-        check("device menu: DirectSound on top, a gap, then the rest in the usual order",
+              and [d["index"] for d in menu[gap + 1:]] == rest_usual)
+        check("device menu: lowest-delay choice and DirectSound on top, a gap, then the rest",
               ok, str([d and d["api"] for d in menu]))
+        noasio = [d for d in eng.list_devices("input") if d["api"] != "ASIO"]
+        b1 = eng.best_devices(noasio)
+        check("device menu: without ASIO the best choice is one WASAPI device",
+              len(b1) == 1 and b1[0]["api"] == "Windows WASAPI", str(b1))
         e = eng.Engine.__new__(eng.Engine)
         e.latency_mode, e.samplerate, e.active_blocksize = "tight", 48000, 256
         got = {}

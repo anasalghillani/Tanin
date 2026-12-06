@@ -44,6 +44,7 @@ from ..engine import (
     is_asio,
     list_devices,
     menu_devices,
+    menu_label,
     suggest_broadcast_device,
 )
 from ..tuner import detect_pitch, freq_to_note
@@ -605,13 +606,13 @@ class MainWindow(QMainWindow):
         self.out_combo.setMinimumWidth(330)
         self._inputs = list_devices("input")
         self._outputs = list_devices("output")
-        # Windows DirectSound devices on top, a gap, then the rest.
+        # The lowest-delay choice and Windows DirectSound on top, a gap, the rest.
         for combo, kind in ((self.in_combo, "input"), (self.out_combo, "output")):
             for d in menu_devices(kind):
                 if d is None:
                     combo.insertSeparator(combo.count())
                 else:
-                    combo.addItem(f"[{d['api']}]  {d['name']}", d["index"])
+                    combo.addItem(menu_label(d), d["index"])
 
         self.ch_combo = QComboBox()
         self.sr_combo = QComboBox()
