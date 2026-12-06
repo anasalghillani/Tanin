@@ -223,9 +223,9 @@ def test_devices_and_latency(check):
         e2.late_blocks = 40
         e2._drop_mark = (_t.perf_counter() - 5, 3)
         loud = e2.relax_if_dropping()
-        check("ASIO: a few late buffers are left alone, a burst doubles the block size",
-              quiet is False and loud is True and starts == [512] and e2.buffer_stepped == 512,
-              f"quiet={quiet} loud={loud} starts={starts}")
+        check("ASIO: lost buffers are counted but the driver's buffer is never changed",
+              quiet is False and loud is False and starts == [] and e2.blocksize == 256
+              and e2.dropouts == 40, f"quiet={quiet} loud={loud} starts={starts}")
         e = eng.Engine.__new__(eng.Engine)
         e.latency_mode, e.samplerate, e.active_blocksize = "tight", 48000, 256
         got = {}
