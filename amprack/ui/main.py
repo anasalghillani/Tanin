@@ -35,7 +35,9 @@ from .. import presets as presetlib
 from ..remote import EngineGone, make_engine
 from ..tuner import detect_pitch, freq_to_note
 from . import theme
+from .home import HomePage
 from .pedals import ORDER, build_card, card_title
+from .settings_page import Row, SettingsPage, action_pair
 from .vocals_panel import VocalsPanel
 from .widgets import (ChainTile, Knob, LevelMeter, LoadIndicator, LoopProgress,
                       PowerLED, TunerDisplay)
@@ -75,8 +77,13 @@ class MainWindow(QMainWindow):
     focus panel  the one module you are editing, with big knobs
     dock         looper / recorder / click, one tab at a time
 
-    Device setup and Stream Out live in a Settings window: set once,
-    rarely touched, so they do not get space on the main screen.
+    That rig screen is one of three pages:
+
+    home      one arcade cabinet per instrument, each a mixer strip too
+              (on switch, input, meter, fader, mute, solo); opens the rig
+    rig       the screen above, for the instrument being edited
+    settings  full-screen game-style menu (devices, inputs, monitoring,
+              Discord mic): set once, rarely touched
     """
 
     def __init__(self):
@@ -97,12 +104,12 @@ class MainWindow(QMainWindow):
         self._seen_in_clips = 0
         self._seen_out_clips = 0
 
-        # The settings window owns the device widgets, and the rest of the
+        # The settings page owns the device widgets, and the rest of the
         # window reads them, so it is built first.
-        self.settings_dlg = self._build_settings_dialog()
+        self.settings_page = self._build_settings_page()
 
         root = QWidget()
-        self.setCentralWidget(root)
+        self.rig_page = root
         lay = QVBoxLayout(root)
         lay.setContentsMargins(14, 14, 14, 14)
         lay.setSpacing(12)
@@ -121,8 +128,21 @@ class MainWindow(QMainWindow):
         lay.addLayout(body, 1)
 
         self._select_module(self._selected)
-        self._install_shortcuts()
         self.tuner_mute.setChecked(self._settings.get("tuner_mute", True))
+
+        from .. import brand
+        self.home_page = HomePage(
+            self.engine, brand.wordmark_pixmap(46, self.devicePixelRatioF()))
+        self.home_page.open_requested.connect(self._open_instrument)
+        self.home_page.settings_requested.connect(self._show_settings)
+        self.pages = QStackedWidget()
+        for page in (self.home_page, self.rig_page, self.settings_page):
+            self.pages.addWidget(page)
+        self.setCentralWidget(self.pages)
+        self._back_page = self.home_page
+        self.vocals_panel.sync_from_engine()
+        self._show_home()
+        self._install_shortcuts()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._on_tick)
@@ -150,6 +170,11 @@ class MainWindow(QMainWindow):
             title.setObjectName("Brand")
         title.setToolTip("Tanin · طنين")
         title.setFixedWidth(206)
+        home = QPushButton("⌂")
+        home.setObjectName("Icon")
+        home.setToolTip("Home: all instruments (Esc)")
+        home.clicked.connect(self._show_home)
+        h.addWidget(home)
         h.addWidget(title)
 
         prev_b = QPushButton("‹")
@@ -550,35 +575,174 @@ class MainWindow(QMainWindow):
     # ==================================================================
 
     def _show_settings(self) -> None:
-        self.settings_dlg.show()
-        self.settings_dlg.raise_()
-        self.settings_dlg.activateWindow()
+        if self.pages.currentWidget() is not self.settings_page:
+            self._back_page = self.pages.currentWidget()
+        self._apply_device_settings_to_ui()
+        self._sync_vocals_input_combo()
+        self.pages.setCurrentWidget(self.settings_page)
+        self.settings_page.show_section(self.settings_page.current_section())
+
+    def _settings_back(self) -> None:
+        self._save_settings()
+        if self._back_page is self.home_page:
+            self._show_home()
+        else:
+            self.pages.setCurrentWidget(self._back_page)
 
     # kept for anything that still calls the old toggle
     def audio_panel_toggle(self, on: bool) -> None:
         if on:
             self._show_settings()
         else:
-            self.settings_dlg.hide()
+            self._settings_back()
 
-    def _build_settings_dialog(self) -> QDialog:
-        dlg = QDialog(self)
-        dlg.setWindowTitle("Tanin — Settings")
-        dlg.setMinimumWidth(720)
-        v = QVBoxLayout(dlg)
-        v.setContentsMargins(14, 6, 14, 14)
-        v.setSpacing(4)
-        v.addWidget(self._build_audio_panel())
-        v.addWidget(self._build_extras_panel())
-        v.addWidget(self._build_stream_panel())
-        close = QPushButton("Done")
-        close.clicked.connect(dlg.hide)
-        row = QHBoxLayout()
-        row.addStretch(1)
-        row.addWidget(close)
-        v.addSpacing(8)
-        v.addLayout(row)
-        return dlg
+    # ==================================================================
+    # Pages: home <-> rig
+    # ==================================================================
+
+    def _show_home(self) -> None:
+        if self.btn_tuner.isChecked():
+            self.btn_tuner.setChecked(False)
+        self.home_page.set_preset_names({
+            "guitar": self._current_preset(),
+            "vocals": getattr(self.engine.vocals, "preset", ""),
+        })
+        self.home_page.sync_from_engine()
+        self.pages.setCurrentWidget(self.home_page)
+        self.home_page.setFocus(Qt.OtherFocusReason)
+
+    def _open_instrument(self, key: str) -> None:
+        """Opening an instrument switches it on and shows its chain. Vocals
+        and loops still live in the rig's dock until they get their own
+        screens (suite plan phases 4 and 5)."""
+        try:
+            inst = self.engine.instrument(key)
+        except KeyError:
+            inst = None
+        if inst is not None and not inst.enabled:
+            self.engine.post(inst.reset)
+            inst.enabled = True
+            self.vocals_panel.sync_from_engine()
+        self.k_loop.setValue(self.engine.looper.level * 100.0, emit=False)
+        if key == "vocals":
+            self.dock.setCurrentIndex(self._vocals_tab)
+        elif key == "looper":
+            self.dock.setCurrentIndex(0)
+        self.pages.setCurrentWidget(self.rig_page)
+        self.rig_page.setFocus(Qt.OtherFocusReason)
+
+    def _on_escape(self) -> None:
+        if self.pages.currentWidget() is self.rig_page:
+            self._show_home()
+
+    # ==================================================================
+    # Settings page: devices, inputs, monitoring, Discord mic
+    # ==================================================================
+
+    def _build_settings_page(self) -> SettingsPage:
+        page = SettingsPage("Tanin")
+        page.back_requested.connect(self._settings_back)
+        # The old panels build (and wire) the real controls; the page shows
+        # them as menu rows. Keep the panels alive: hints not shown as rows
+        # still belong to them.
+        self._legacy_boxes = [self._build_audio_panel(),
+                              self._build_extras_panel(),
+                              self._build_stream_panel()]
+        asio = lambda: self.engine.api.is_asio(self.in_combo.currentData())  # noqa: E731
+        self.btn_apply.setText("Restart audio")
+        page.add_section("Audio", [
+            Row("Interface", self.in_combo,
+                "The interface your guitar and mic are plugged into. The top "
+                "of the list is the lowest-delay choice (ASIO); DirectSound "
+                "comes next and works with every app but adds delay."),
+            Row("Output", self.out_combo,
+                "Where you hear Tanin. With ASIO it is the same interface."),
+            Row("Sample rate", self.sr_combo,
+                "48000 Hz suits almost every interface."),
+            Row("Buffer", self.bs_combo,
+                "Smaller is less delay. 128 or 256 samples feels instant; go "
+                "up one step if you hear crackles."),
+            Row("Exclusive mode (WASAPI)", self.excl_check,
+                "Takes sole control of the interface for lower delay. Nothing "
+                "else can use it while Tanin runs.",
+                visible=lambda: not asio()),
+            Row("ASIO control panel", self.btn_asio_panel,
+                "With some ASIO drivers the buffer size is set in the "
+                "interface's own panel (PreSonus Universal Control).",
+                visible=asio),
+            Row("Audio engine", action_pair(self.btn_apply, self.btn_stop),
+                "Restart after changing the interface, rate or buffer."),
+        ], extras=[self.api_hint, self.audio_error])
+        # The guitar's own jack picker lives on the rig (IN column), so the
+        # menu gets a twin of it; both write the same engine field.
+        self.gtr_in_combo = QComboBox()
+        self.vox_in_combo = QComboBox()
+        for combo in (self.gtr_in_combo, self.vox_in_combo):
+            for c in range(2):
+                combo.addItem(f"Input {c + 1}", c)
+        self.gtr_in_combo.currentIndexChanged.connect(self._set_guitar_input)
+        self.vox_in_combo.currentIndexChanged.connect(self._set_vocals_input)
+        page.add_section("Inputs", [
+            Row("Guitar", self.gtr_in_combo,
+                "The jack your guitar is plugged into."),
+            Row("Vocals and talk box mic", self.vox_in_combo,
+                "The jack your mic is plugged into. The talk box listens to "
+                "this one too."),
+        ])
+        page.add_section("Monitoring", [
+            Row("Blend clean guitar (DI)", self.dry_check,
+                "Adds the unprocessed guitar to what you hear."),
+            Row("Stereo width", self.k_width,
+                "0% is mono, 100% as the effects made it, 200% extra wide."),
+        ])
+        stream_note = _hint(
+            "ASIO audio never reaches Windows, so Discord and OBS can't hear "
+            "it. This sends a second copy of your sound to a device they can "
+            "capture; your mic keeps working as normal.")
+        page.add_section("Discord mic", [
+            Row("Send my sound", self.bcast_led,
+                "Turns the second copy for Discord and OBS on or off."),
+            Row("Send to", self.bcast_combo,
+                "A virtual cable (VB-CABLE) or a device Discord can capture."),
+            Row("Test", self.btn_bcast_test,
+                "Plays a 2-second tone into the Discord device only. You "
+                "should not hear it; your friends should."),
+        ], extras=[stream_note, self.bcast_status])
+        page.finish()
+        self.in_combo.currentIndexChanged.connect(page.refresh_rows)
+        return page
+
+    def _sync_vocals_input_combo(self, n: int | None = None) -> None:
+        """Bring the menu's two input pickers in line with the engine (and,
+        given ``n``, with the interface's channel count)."""
+        e = self.engine
+        for combo, inst in ((self.gtr_in_combo, e.guitar),
+                            (self.vox_in_combo, e.vocals)):
+            combo.blockSignals(True)
+            if n is not None and combo.count() != max(2, n):
+                combo.clear()
+                for c in range(max(2, n)):
+                    combo.addItem(f"Input {c + 1}", c)
+            i = combo.findData(int(inst.input_channel or 0))
+            if i >= 0:
+                combo.setCurrentIndex(i)
+            combo.blockSignals(False)
+
+    def _set_guitar_input(self, _i: int = 0) -> None:
+        d = self.gtr_in_combo.currentData()
+        if d is None:
+            return
+        i = self.ch_combo.findData(int(d))
+        if i >= 0:
+            self.ch_combo.setCurrentIndex(i)   # applies via _apply_input_channel
+        else:
+            self.engine.input_channel = int(d)
+
+    def _set_vocals_input(self, _i: int = 0) -> None:
+        d = self.vox_in_combo.currentData()
+        if d is not None:
+            self.engine.vocals.input_channel = int(d)
+            self.vocals_panel.sync_from_engine()
 
     def _build_audio_panel(self) -> QGroupBox:
         box = QGroupBox("AUDIO DEVICE")
@@ -854,6 +1018,10 @@ class MainWindow(QMainWindow):
             sc = QShortcut(QKeySequence(keys), self)
             sc.setContext(Qt.ApplicationShortcut)
             sc.activated.connect(slot)
+        # Esc on the rig goes home; the settings page handles its own Esc.
+        esc = QShortcut(QKeySequence("Escape"), self.rig_page)
+        esc.setContext(Qt.WidgetWithChildrenShortcut)
+        esc.activated.connect(self._on_escape)
 
     def _loop_toggle(self) -> None:
         self.engine.looper.toggle()
@@ -1137,6 +1305,21 @@ class MainWindow(QMainWindow):
         e.samplerate = self._settings.get("samplerate", 48000)
         e.blocksize = self._settings.get("blocksize", 256)
         e.exclusive = self._settings.get("exclusive", True)
+        # Home-screen strips: on/off, volume, mute, solo per instrument.
+        e.guitar.enabled = bool(self._settings.get("guitar_enabled", True))
+        for key, st in (self._settings.get("mixer") or {}).items():
+            if key in e.mixer.strips and isinstance(st, dict):
+                strip = e.mixer[key]
+                try:
+                    strip.volume_db = max(-60.0, min(12.0, float(st.get("volume_db", 0.0))))
+                except (TypeError, ValueError):
+                    pass
+                strip.mute = bool(st.get("mute", False))
+                strip.solo = bool(st.get("solo", False))
+        try:
+            e.looper.level = max(0.0, min(1.5, float(self._settings.get("loop_level", 1.0))))
+        except (TypeError, ValueError):
+            pass
 
     def _save_settings(self) -> None:
         e = self.engine
@@ -1159,6 +1342,10 @@ class MainWindow(QMainWindow):
             "broadcast_name": dev_name(self.engine.broadcast_device),
             "broadcast_api": self.engine.api.hostapi_name(self.engine.broadcast_device),
             "vocals": self.vocals_panel.state(),
+            "guitar_enabled": e.guitar.enabled,
+            "mixer": {k: {"volume_db": st.volume_db, "mute": st.mute, "solo": st.solo}
+                      for k, st in e.mixer.strips.items()},
+            "loop_level": e.looper.level,
         }
         try:
             with open(SETTINGS_PATH, "w", encoding="utf-8") as fh:
@@ -1194,14 +1381,26 @@ class MainWindow(QMainWindow):
             self.in_meter.labels = [str(i + 1) for i in range(nch)]
             self.in_meter.highlight = e.input_channel
             self.vocals_panel.set_input_channels(nch)
+            self.home_page.set_input_count(nch)
+            self._sync_vocals_input_combo(nch)
         if e.running:
             # Highest peak since the last tick, so short picks are not missed.
             pin, pout = e.read_meters()
-            self.in_meter.setLevels(pin[:nch])
-            self.out_meter.setLevels(pout[0], pout[1])
+            levels_in, levels_out = list(pin[:nch]), (pout[0], pout[1])
         else:
-            self.in_meter.setLevels([0.0] * nch)
-            self.out_meter.setLevels(0.0, 0.0)
+            levels_in, levels_out = [0.0] * nch, (0.0, 0.0)
+        self.in_meter.setLevels(levels_in)
+        self.out_meter.setLevels(*levels_out)
+        page = self.pages.currentWidget()
+        if page is self.home_page:
+            self.home_page.tick(levels_out)
+        elif page is self.settings_page:
+            who = {}
+            for inst in e.instruments:
+                if inst.enabled and inst.input_channel is not None:
+                    who.setdefault(int(inst.input_channel), inst.label)
+            labels = [f"{i + 1} {who.get(i, '')}".strip() for i in range(nch)]
+            self.settings_page.side.set_levels(levels_in, labels, e.input_channel)
         if e.in_clips != self._seen_in_clips:
             self._seen_in_clips = e.in_clips
             self.in_meter.setClipped(True)
@@ -1270,21 +1469,58 @@ class MainWindow(QMainWindow):
             col, text = theme.RED, text + "  ·  ⚠ " + ", ".join(problems)
         self.status_pill.setText(text)
         self.status_pill.setStyleSheet(f"color:{col};")
+        if e.broadcast.running:
+            mic = "Discord mic on"
+        elif e.broadcast.enabled:
+            mic = "Discord mic waiting for audio"
+        else:
+            mic = "Discord mic off"
+        self.home_page.set_status(text, col, mic)
+        if e.running:
+            self.settings_page.side.set_latency(f"{e.stream_latency_ms:.1f} ms", col)
+        else:
+            self.settings_page.side.set_latency("stopped", theme.TEXT_FAINT)
         self.bcast_chip.setVisible(e.broadcast.running)
         rec_tab = "Recorder  ●" if e.recorder.recording else "Recorder"
         if self.dock.tabText(1) != rec_tab:
             self.dock.setTabText(1, rec_tab)
 
     def closeEvent(self, event):
+        self.timer.stop()              # no tick may ask a closed engine anything
         try:
-            self._save_settings()
-            self.engine.recorder.stop()
-            self.engine.stop()
-            self.engine.close()
+            self._save_settings()      # a dead engine: the last save stays as it is
         except EngineGone:
             pass
+        try:
+            self.engine.recorder.stop()
+            self.engine.stop()
+        except EngineGone:
+            pass
+        try:
+            self.engine.close()
         finally:
             super().closeEvent(event)
+
+
+def _report_engine_loss(win) -> None:
+    """A knob or button pressed after the engine process died would fail
+    silently (no console): say it once, like the timer does."""
+    prev = sys.excepthook
+    told = []
+
+    def hook(kind, exc, tb):
+        if not issubclass(kind, EngineGone):
+            return prev(kind, exc, tb)
+        if told or not win.isVisible():
+            return
+        told.append(1)
+        win.timer.stop()
+        QMessageBox.critical(
+            win, "Tanin",
+            f"The audio engine stopped unexpectedly ({exc}).\n\n"
+            "Close Tanin and start it again. Details are in logs\\audio.log.")
+
+    sys.excepthook = hook
 
 
 def run() -> int:
@@ -1295,5 +1531,6 @@ def run() -> int:
     brand.apply(app)  # window + taskbar icon
     app.setStyleSheet(theme.QSS)
     win = MainWindow()
+    _report_engine_loss(win)
     win.show()
     return app.exec()

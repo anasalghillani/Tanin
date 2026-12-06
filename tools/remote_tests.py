@@ -42,6 +42,12 @@ def run_all(check) -> None:
               not hasattr(e, "no_such_thing") and hasattr(e, "looper"))
         check("R5 module functions run over there",
               tuple(e.api.BLOCK_SIZES)[:2] == (64, 96) and isinstance(e.api.hostapi_name(None), str))
+        pre = e.chain["pre"]
+        pre.set_type(0, "octup")
+        had = pre.slots[0].fx is not None
+        pre.set_type(0, "")
+        check("R17 an emptied slot reads as empty (None), not as an object",
+              had and pre.slots[0].fx is None and pre.slots[0].type == "")
         err = e.start()
         time.sleep(0.6)
         e.read_meters()
