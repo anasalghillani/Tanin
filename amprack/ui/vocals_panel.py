@@ -182,8 +182,7 @@ class VocalsPanel(QWidget):
             "Include your voice in Stream Out (Discord / OBS). Off: only you "
             "and the recording hear it.")
         self.discord.toggled.connect(
-            lambda on: self.engine.mixer["vocals"].sends.__setitem__(
-                "stream", 1.0 if on else 0.0))
+            lambda on: self._set_stream_send(1.0 if on else 0.0))
         toggles = QVBoxLayout()
         toggles.setSpacing(4)
         toggles.addWidget(self.formant)
@@ -267,7 +266,7 @@ class VocalsPanel(QWidget):
 
     def _load_preset(self, _i: int = 0) -> None:
         name = self.preset_combo.currentText()
-        self.engine.post(lambda: apply_vocal_preset(self.inst, name))
+        self.engine.post_call(apply_vocal_preset, self.inst, name)
         # When audio runs, the preset lands at the next block (~5 ms).
         QTimer.singleShot(60, self.sync_from_engine)
 
@@ -284,6 +283,15 @@ class VocalsPanel(QWidget):
         idx = self.in_combo.findData(keep)
         self.in_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self._syncing = False
+
+    def _set_stream_send(self, level: float) -> None:
+        # A whole new dict, set in one go: the same from here whether the
+        # engine is in this process or its own (a dict read from a remote
+        # engine is a copy, so changing it in place would change nothing).
+        strip = self.engine.mixer["vocals"]
+        sends = dict(strip.sends)
+        sends["stream"] = float(level)
+        strip.sends = sends
 
     def sync_from_engine(self) -> None:
         at, ch = self.at, self.chain
@@ -362,5 +370,5 @@ class VocalsPanel(QWidget):
         vol = data.get("volume_db", 0.0)
         if isinstance(vol, (int, float)):
             strip.volume_db = float(vol)
-        strip.sends["stream"] = 1.0 if data.get("to_stream", True) else 0.0
+        self._set_stream_send(1.0 if data.get("to_stream", True) else 0.0)
         self.sync_from_engine()

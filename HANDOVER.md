@@ -125,6 +125,29 @@ Anas reported Play-Along tones as muddy and out of tune while Tanin's own preset
 - Device pickers list Windows DirectSound first, a gap, then the rest (`menu_devices`), at Anas's request. The default pick is unchanged (ASIO/WASAPI first).
 - Not verified on Windows hardware yet: the ASIO buffer request and the DirectSound/MME/WDM-KS latency figures. Check the header latency on the PC.
 
+## Engine in its own process (Dec 2026)
+
+Python runs one thread at a time, so an audio callback inside the window's
+process queues for the interpreter behind the drawing. Play-Along's moving
+highway made that audible (2.8% of buffers lost on the AudioBox at 256); Tanin's
+own window does the same whenever it redraws hard (16% lost in the cloud test,
+0% in normal use). The engine therefore runs in a second process:
+
+- `amprack/remote.py`: `make_engine()` returns a `RemoteEngine`, a proxy that
+  sends every read, write and call down a pipe. Numbers, strings, lists, dicts
+  and arrays cross by value (a dict you read is a copy: set it back whole);
+  everything else is a `Proxy` named by its path from the engine.
+- `amprack/engine_server.py`: the process (`python -m amprack.engine_server`),
+  high priority, exits when the window goes away. Log: `logs/audio.log`.
+- The window must not import `amprack.engine` or sounddevice. Device helpers
+  are reached as `engine.api.list_devices(...)`.
+- A lambda cannot cross: use `engine.post_call(fn, *args)` instead of
+  `engine.post(lambda: ...)` in window code.
+- `TANIN_AUDIO=inprocess` keeps the old single-process layout (also the
+  fallback when the engine process cannot start). `TANIN_FAKE_AUDIO=1` swaps
+  the sound card for `amprack/fake_driver.py` (tests).
+- Tests: `tools/remote_tests.py` (R1-R16, part of the harness).
+
 ## Hard-won facts. Don't re-learn these.
 
 1. **ASIO only appears if `SD_ENABLE_ASIO` is set *before* sounddevice is imported.** It's now set in `amprack/__init__.py` and in `run.py`. If anything imports sounddevice first, ASIO vanishes silently and the app falls back to WASAPI at about 45 ms. In ad-hoc test scripts, `import amprack` comes first.

@@ -32,21 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import presets as presetlib
-from ..engine import (
-    BLOCK_SIZES,
-    SAMPLE_RATES,
-    Engine,
-    broadcast_candidates,
-    default_devices,
-    find_device,
-    resolve_device,
-    hostapi_name,
-    is_asio,
-    list_devices,
-    menu_devices,
-    menu_label,
-    suggest_broadcast_device,
-)
+from ..remote import EngineGone, make_engine
 from ..tuner import detect_pitch, freq_to_note
 from . import theme
 from .pedals import ORDER, build_card, card_title
@@ -99,7 +85,7 @@ class MainWindow(QMainWindow):
         self.resize(1360, 880)
         self.setMinimumSize(1100, 720)
 
-        self.engine = Engine(RECORD_DIR)
+        self.engine = make_engine(RECORD_DIR)
         presetlib.ensure_factory(PRESET_DIR)
         self._load_settings()
 
@@ -604,22 +590,22 @@ class MainWindow(QMainWindow):
         self.out_combo = QComboBox()
         self.in_combo.setMinimumWidth(330)
         self.out_combo.setMinimumWidth(330)
-        self._inputs = list_devices("input")
-        self._outputs = list_devices("output")
+        self._inputs = self.engine.api.list_devices("input")
+        self._outputs = self.engine.api.list_devices("output")
         # The lowest-delay choice and Windows DirectSound on top, a gap, the rest.
         for combo, kind in ((self.in_combo, "input"), (self.out_combo, "output")):
-            for d in menu_devices(kind):
+            for d in self.engine.api.menu_devices(kind):
                 if d is None:
                     combo.insertSeparator(combo.count())
                 else:
-                    combo.addItem(menu_label(d), d["index"])
+                    combo.addItem(self.engine.api.menu_label(d), d["index"])
 
         self.ch_combo = QComboBox()
         self.sr_combo = QComboBox()
-        for sr in SAMPLE_RATES:
+        for sr in self.engine.api.SAMPLE_RATES:
             self.sr_combo.addItem(f"{sr} Hz", sr)
         self.bs_combo = QComboBox()
-        for bs in BLOCK_SIZES:
+        for bs in self.engine.api.BLOCK_SIZES:
             self.bs_combo.addItem(f"{bs}", bs)
         self.excl_check = QCheckBox("WASAPI exclusive mode")
         self.excl_check.setToolTip(
@@ -725,7 +711,7 @@ class MainWindow(QMainWindow):
         """ASIO owns both directions and its own buffer size, so stop
         pretending the user can set those here."""
         dev = self.in_combo.currentData()
-        asio = is_asio(dev)
+        asio = self.engine.api.is_asio(dev)
         self.btn_asio_panel.setVisible(asio)
         self.excl_check.setVisible(not asio)
         self.out_combo.setEnabled(not asio)
@@ -751,7 +737,7 @@ class MainWindow(QMainWindow):
         keep = self.bcast_combo.currentData()
         self.bcast_combo.blockSignals(True)
         self.bcast_combo.clear()
-        self._bcast_cands = broadcast_candidates(self.engine.input_device)
+        self._bcast_cands = self.engine.api.broadcast_candidates(self.engine.input_device)
         for d in self._bcast_cands:
             self.bcast_combo.addItem(f"[{d['api'].replace('Windows ','')}]  "
                                      f"{d['name']}", d["index"])
@@ -986,7 +972,7 @@ class MainWindow(QMainWindow):
         self.preset_name.setText(name)
         # Route through the engine queue so it lands between blocks rather
         # than halfway through one.
-        self.engine.post(lambda: self.engine.chain.apply(state))
+        self.engine.post_call(self.engine.chain.apply, state)
         QTimer.singleShot(60, self._refresh_all_cards)
 
     def _refresh_all_cards(self) -> None:
@@ -1130,44 +1116,39 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         e = self.engine
-        din, dout = default_devices()
+        din, dout = self.engine.api.default_devices()
         # Prefer name+API. If the saved interface is unplugged, fall back to
         # the default rather than to whatever now sits at the old index.
-        e.input_device = resolve_device(
+        e.input_device = self.engine.api.resolve_device(
             self._settings.get("input_name", ""),
             self._settings.get("input_api", ""), "input",
             self._settings.get("input_device"), din)
-        e.output_device = resolve_device(
+        e.output_device = self.engine.api.resolve_device(
             self._settings.get("output_name", ""),
             self._settings.get("output_api", ""), "output",
             self._settings.get("output_device"), dout)
         e.input_channel = self._settings.get("input_channel", 0)
         e.broadcast.enabled = self._settings.get("broadcast", False)
-        e.broadcast_device = find_device(self._settings.get("broadcast_name", ""),
+        e.broadcast_device = self.engine.api.find_device(self._settings.get("broadcast_name", ""),
                                          self._settings.get("broadcast_api", ""),
                                          "output")
         if e.broadcast_device is None:
-            e.broadcast_device = suggest_broadcast_device(e.input_device)
+            e.broadcast_device = self.engine.api.suggest_broadcast_device(e.input_device)
         e.samplerate = self._settings.get("samplerate", 48000)
         e.blocksize = self._settings.get("blocksize", 256)
         e.exclusive = self._settings.get("exclusive", True)
 
     def _save_settings(self) -> None:
         e = self.engine
-        def dev_name(idx):
-            try:
-                import sounddevice as sd
-                return sd.query_devices(idx)["name"]
-            except Exception:
-                return ""
+        dev_name = e.api.device_name
 
         data = {
             "input_device": e.input_device,
             "output_device": e.output_device,
             "input_name": dev_name(e.input_device),
-            "input_api": hostapi_name(e.input_device),
+            "input_api": self.engine.api.hostapi_name(e.input_device),
             "output_name": dev_name(e.output_device),
-            "output_api": hostapi_name(e.output_device),
+            "output_api": self.engine.api.hostapi_name(e.output_device),
             "input_channel": e.input_channel,
             "samplerate": e.samplerate,
             "blocksize": e.blocksize,
@@ -1176,7 +1157,7 @@ class MainWindow(QMainWindow):
             "preset": self._current_preset(),
             "broadcast": self.engine.broadcast.enabled,
             "broadcast_name": dev_name(self.engine.broadcast_device),
-            "broadcast_api": hostapi_name(self.engine.broadcast_device),
+            "broadcast_api": self.engine.api.hostapi_name(self.engine.broadcast_device),
             "vocals": self.vocals_panel.state(),
         }
         try:
@@ -1190,6 +1171,20 @@ class MainWindow(QMainWindow):
     # ==================================================================
 
     def _on_tick(self) -> None:
+        try:
+            self._on_tick_body()
+        except EngineGone as exc:
+            # The engine runs in its own process and that process has died.
+            # Say so once instead of failing 30 times a second.
+            self.timer.stop()
+            self.status_pill.setText("●  audio engine stopped")
+            self.status_pill.setStyleSheet(f"color:{theme.RED};")
+            QMessageBox.critical(
+                self, "Tanin",
+                f"The audio engine stopped unexpectedly ({exc}).\n\n"
+                "Close Tanin and start it again. Details are in logs\\audio.log.")
+
+    def _on_tick_body(self) -> None:
         e = self.engine
         self._tick += 1
 
@@ -1261,7 +1256,7 @@ class MainWindow(QMainWindow):
         if e.running:
             ms = e.stream_latency_ms
             col = theme.GREEN if ms < 14 else (theme.YELLOW if ms < 26 else theme.RED)
-            api = hostapi_name(e.input_device).replace("Windows ", "")
+            api = self.engine.api.hostapi_name(e.input_device).replace("Windows ", "")
             if api == "WASAPI":
                 api = "WASAPI excl" if e.exclusive else "WASAPI shared"
             if e.buffer_stepped:
@@ -1285,6 +1280,9 @@ class MainWindow(QMainWindow):
             self._save_settings()
             self.engine.recorder.stop()
             self.engine.stop()
+            self.engine.close()
+        except EngineGone:
+            pass
         finally:
             super().closeEvent(event)
 

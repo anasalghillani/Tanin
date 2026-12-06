@@ -13,6 +13,10 @@ os.environ.setdefault("SD_ENABLE_ASIO", "1")
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--audio-engine":
+        # the engine process of a packaged app (see amprack/remote.py)
+        from amprack.engine_server import main as engine_main
+        return engine_main(sys.argv[2])
     if "--devices" in sys.argv:
         from amprack.engine import list_devices
         for kind in ("input", "output"):
