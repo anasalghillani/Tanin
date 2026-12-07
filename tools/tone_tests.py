@@ -42,12 +42,21 @@ def test_level_match(check):
         levelmatch.level_match(p)
         after[k], peaks[k] = levelmatch.measure(p)
     t = levelmatch.TARGET_LUFS
-    # A tone held back by the peak ceiling may sit below target, never above.
+    # Tones are matched half way between full and soft playing, so at full
+    # level a driven tone sits on the target and a clean one up to 4 dB over
+    # it. A tone held back by the peak ceiling may sit lower.
     off = {k: v - t for k, v in after.items()}
-    ok = all(-0.6 <= d <= 0.6 or (d < 0 and peaks[k] > levelmatch.MAX_PEAK * 0.9)
+    ok = all(-0.8 <= d <= 4.2 or (d < 0 and peaks[k] > levelmatch.MAX_PEAK * 0.9)
              for k, d in off.items())
-    check("six very different tones land on the same loudness (or their peak ceiling)",
+    check("six very different tones land within 4 dB at full level (or on their peak ceiling)",
           ok, ", ".join(f"{k} {d:+.1f}" for k, d in off.items()))
+    soft = {k: levelmatch.measure(p, level_db=-10.0)[0] for k, p in tones.items()}
+    gap = soft["high gain"] - soft["clean"]
+    check("played 10 dB softer, the clean tone stays within 7 dB of the high-gain one "
+          "(it was 12 dB under)", gap < 7.0, f"clean is {gap:.1f} dB under")
+    check("at full level the clean tone is at least as loud as the high-gain one",
+          after["clean"] >= after["high gain"] - 0.5,
+          f"clean {after['clean']:.1f}, high gain {after['high gain']:.1f} LUFS")
     spread1 = max(after.values()) - min(after.values())
     check("the loudness spread between tones shrinks from over 15 dB to under 8",
           spread0 > 15.0 and spread1 < 8.0, f"{spread0:.1f} dB -> {spread1:.1f} dB")
@@ -71,7 +80,7 @@ def test_every_gear(check):
         lufs, peak = levelmatch.measure(p)
         if not np.isfinite(lufs) or peak > 1.0:
             bad.append(key)
-        if not (levelmatch.TARGET_LUFS - 9.0 <= lufs <= levelmatch.TARGET_LUFS + 0.6):
+        if not (levelmatch.TARGET_LUFS - 9.0 <= lufs <= levelmatch.TARGET_LUFS + 4.2):
             loud.append(f"{key} {lufs:.1f}")
     check(f"all {len(gearmap.AMP_GEAR)} amps map, play and level", not bad and not loud,
           ", ".join((bad + loud)[:5]))

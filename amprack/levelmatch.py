@@ -22,9 +22,12 @@ import math
 import numpy as np
 
 TARGET_LUFS = -22.0      # for the reference guitar; a mastered song sits near -14
-MAX_PEAK = 0.30          # a real pick attack is sharper than the reference's:
-                         # leave it room so a clean tone never meets the limiter
-VOL_RANGE = (-40.0, 24.0)
+SOFT_DB = -8.0           # the second, softer playing level a tone is measured at
+SOFT_DROP = 1.0          # a driven amp loses about this much loudness at SOFT_DB
+MAX_PEAK = 0.70          # of the reference chord. Was 0.30, which held every
+                         # clean amp 3 to 5 dB under the target; the output
+                         # limiter takes care of the odd harder pick attack
+VOL_RANGE = (-40.0, 36.0)
 REF_SR = 48000
 _BLOCK = 256
 
@@ -87,15 +90,16 @@ def loudness(stereo: np.ndarray, sr: int = REF_SR) -> float:
     return -0.691 + 10.0 * math.log10(p + 1e-30)
 
 
-def measure(preset: dict, sr: int = REF_SR) -> tuple[float, float]:
-    """(loudness in LUFS, peak) of the reference chord through ``preset``."""
+def measure(preset: dict, sr: int = REF_SR, level_db: float = 0.0) -> tuple[float, float]:
+    """(loudness in LUFS, peak) of the reference chord through ``preset``,
+    played ``level_db`` softer or harder than the reference."""
     from .dsp.chain import Chain
     ch = Chain()
     ch.prepare(sr, _BLOCK)
     ch.preload(preset)
     ch.apply(preset)
     ch.reset()
-    x = reference(sr)
+    x = reference(sr) * (10.0 ** (level_db / 20.0))
     zero = np.zeros(_BLOCK)
     for _ in range(int(0.25 * sr / _BLOCK)):       # let smoothed knobs settle
         ch.process(zero)
@@ -126,6 +130,16 @@ def level_match(preset: dict, target: float = TARGET_LUFS) -> float:
         lufs, peak = measure(preset)
         if not math.isfinite(lufs) or lufs < -90.0:
             return base                               # silent preset: leave it
+        # A driven amp compresses: play 8 dB softer and it loses about 1 dB.
+        # A clean amp loses all 8. Matched only at the full reference level,
+        # a clean tone is therefore far quieter than a driven one through
+        # every softer passage, which is most of a clean part. So the tone
+        # is matched half way between the two levels: a driven tone lands
+        # where it did, a clean one about 3.5 dB higher at full level and
+        # still 4.5 dB under at the soft one.
+        soft, _ = measure(preset, level_db=SOFT_DB)
+        if math.isfinite(soft) and soft > -90.0:
+            lufs = 0.5 * (lufs + soft) + 0.5 * SOFT_DROP
         gain = target - lufs
         if peak > 1e-9:
             gain = min(gain, 20.0 * math.log10(MAX_PEAK / peak))
