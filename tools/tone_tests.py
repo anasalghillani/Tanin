@@ -254,9 +254,75 @@ def test_devices_and_latency(check):
         eng.sd = real
 
 
+def _bright_fizz(preset, x):
+    """(2-5 kHz against 350 Hz-2 kHz, 6-12 kHz against 350 Hz-5 kHz) in dB."""
+    import math
+    y = lab.render(preset, x)
+    b = ((y[0] + y[1]) * 0.5)[int(0.15 * SR):int(1.6 * SR)]
+    f, s = lab._spec(b)
+    fizz = 10 * math.log10(lab._band(f, s, 6000, 12000) / lab._band(f, s, 350, 5000))
+    return lab.bright_db(b), fizz
+
+
+def test_not_muffled(check):
+    print("\n[TONE6] drive tones not muffled, not fizzy")
+    from amprack.dsp.core import Biquad
+    # A one-pot tone control is first order: at 4x its corner it is ~12 dB
+    # down, not ~24 (the 12 dB/oct sections it replaced).
+    lp = Biquad("lowpass1", 1000.0)
+    lp.prepare(SR, 1)
+    n = 1 << 14
+    imp = np.zeros(n)
+    imp[0] = 1.0
+    h = np.abs(np.fft.rfft(lp.process(imp)))
+    f = np.fft.rfftfreq(n, 1.0 / SR)
+    at = lambda hz: 20 * np.log10(h[np.argmin(np.abs(f - hz))])  # noqa: E731
+    check("first-order lowpass: -3 dB at its corner, about -12 dB two octaves up",
+          abs(at(1000) + 3.0) < 0.3 and -13.5 < at(4000) < -11.0,
+          f"{at(1000):+.1f} / {at(4000):+.1f} dB")
+
+    from amprack.dsp.blocks import CAB_MODELS, Cabinet
+    bad = []
+    for cab in ("4x12 Classic", "4x12 Greenback", "2x12 Vintage", "4x10 Tweed"):
+        c = Cabinet()
+        c.prepare(SR, n)
+        c.model, c.mic, c.position, c.distance = cab, "Dynamic", 0.5, 0.3
+        h = np.abs(np.fft.rfft(c._process(imp.copy(), n)))
+        r = lambda hz: 20 * np.log10(h[np.argmin(np.abs(f - hz))] /  # noqa: E731
+                                     h[np.argmin(np.abs(f - 1000))])
+        if not (r(3000) > -2.0 and r(4000) > -2.0 and r(8000) < -11.0):
+            bad.append(f"{cab} 3k {r(3000):+.1f} 4k {r(4000):+.1f} 8k {r(8000):+.1f}")
+    check("guitar cabs keep 3-4 kHz near 1 kHz and fall off above 6 kHz (G12M/V30: "
+          "usable to 5 kHz)", not bad, "; ".join(bad))
+
+    g = lab.chord(lab.G_MAJOR)
+    br, _ = _bright_fizz(FACTORY["Classic Crunch"], g)
+    check("Classic Crunch is no longer muffled (2-5 kHz above -16 dB; it was -19.9)",
+          br > -16.0, f"{br:+.1f} dB")
+    tone = _preset("Amp_MarshallPlexi", "Cab_Marshall1960a_57_Cone",
+                   PrePedal1="Pedal_CustomDrive")
+    levelmatch.level_match(tone)
+    br, fz = _bright_fizz(tone, g)
+    check("a TS-style drive into a Plexi keeps its presence (was -9.0) without fizz",
+          br > -6.0 and fz < -24.0, f"bright {br:+.1f}, fizz {fz:+.1f} dB")
+
+    bass = lab.chord((41.2, 61.74, 82.41))
+    bad, levels = [], {}
+    ref = levelmatch.measure(FACTORY["Modern Lead"])[0]
+    for name in [k for k in FACTORY if k.startswith(("Rhythm ", "Lead ", "Bass "))]:
+        p = FACTORY[name]
+        br, fz = _bright_fizz(p, bass if name.startswith("Bass ") else g)
+        levels[name] = levelmatch.measure(p)[0] - ref
+        if not (br > -12.0 and fz < -18.0) or abs(levels[name]) > 1.5:
+            bad.append(f"{name}: bright {br:+.1f} fizz {fz:+.1f} level {levels[name]:+.1f}")
+    check(f"{len(levels)} rhythm/lead/bass presets: present, not fizzy, level with "
+          "Modern Lead", len(levels) >= 9 and not bad, "; ".join(bad) or
+          ", ".join(f"{k} {v:+.1f}" for k, v in levels.items()))
+
+
 def run_all(check):
     for t in (test_level_match, test_every_gear, test_in_tune, test_big_buffer,
-              test_devices_and_latency):
+              test_devices_and_latency, test_not_muffled):
         try:
             t(check)
         except Exception as e:  # noqa: BLE001

@@ -63,7 +63,7 @@ CLIPPERS = {
 #            harmonics far past 8x Nyquist that fold back in; they run 16x.
 DIRT_MODELS = {
     "Green":      dict(hp=720.0, gain=(2.0, 110.0), gbw=0.0, clip="soft", dry=0.5,
-                       tone="ts", tone_lo=700.0, tone_hi=5500.0, out=0.767),
+                       tone="ts", tone_lo=700.0, tone_hi=6000.0, out=0.767),
     "Asym":       dict(hp=500.0, gain=(2.0, 140.0), gbw=0.0, clip="asym", dry=0.5,
                        tone="ts", tone_lo=900.0, tone_hi=6000.0, out=0.537),
     "Blues":      dict(hp=200.0, gain=(1.5, 70.0), gbw=0.0, clip="soft", dry=0.15,
@@ -117,9 +117,11 @@ class Dirt(Effect):
                 o.prepare(sr, max_block)
         self._hp = Biquad("highpass", 700.0, 0.707)
         self._gbw = Biquad("lowpass", 8000.0, 0.707)
-        self._lp = Biquad("lowpass", 4000.0, 0.707)
+        # Tone circuits are one pot and one cap: first order. As 12 dB/oct
+        # sections they took 6-10 dB too much off 3-5 kHz (muffled drives).
+        self._lp = Biquad("lowpass1", 4000.0)
         self._lp2 = Biquad("lowpass", 9000.0, 0.707)
-        self._shp = Biquad("highpass", 1000.0, 0.707)
+        self._shp = Biquad("highpass1", 1000.0)
         self._lo = Biquad("lowshelf", 120.0, 0.707)
         self._mid = Biquad("peak", 800.0, 1.0)
         self._hi = Biquad("highshelf", 3200.0, 0.707)
