@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.signal import lfilter
+from scipy.signal import lfilter, sosfilt
 
 from .core import (
     Biquad,
@@ -32,6 +32,7 @@ from .core import (
     Oversampler,
     SHAPERS,
     SmoothedParam,
+    _rbj,
     clampf,
     db2lin,
 )
@@ -212,11 +213,11 @@ class Compressor(Block):
 
 DRIVE_MODELS = {
     # name        shaper   hp_hz  lp_hz  gain_range  bias   post_lp
-    "Screamer": ("diode", 720.0, 6000.0, (1.0, 90.0), 0.00, 5500.0),
+    "Screamer": ("diode", 720.0, 6000.0, (1.0, 90.0), 0.00, 7000.0),
     "Boost":    ("tanh",  120.0, 9000.0, (1.0, 12.0), 0.00, 9000.0),
-    "Rat":      ("diode", 240.0, 7000.0, (2.0, 400.0), 0.05, 4500.0),
-    "Muff":     ("hard",  180.0, 6000.0, (4.0, 600.0), 0.02, 3500.0),
-    "Fuzz":     ("fold",   90.0, 8000.0, (6.0, 900.0), 0.18, 4000.0),
+    "Rat":      ("diode", 240.0, 7000.0, (2.0, 400.0), 0.05, 6000.0),
+    "Muff":     ("hard",  180.0, 6000.0, (4.0, 600.0), 0.02, 5000.0),
+    "Fuzz":     ("fold",   90.0, 8000.0, (6.0, 900.0), 0.18, 4500.0),
 }
 
 
@@ -232,7 +233,8 @@ class Drive(Block):
         self.level = 0.5        # 0..1
         self.mix = 1.0
         self._hp = Biquad("highpass", 720.0, 0.707)
-        self._tone_lp = Biquad("lowpass", 5500.0, 0.707)
+        # First order like the real one-pot tone controls (see core._rbj).
+        self._tone_lp = Biquad("lowpass1", 5500.0)
         self._post_lp = Biquad("lowpass", 6000.0, 0.707)
         self._dc = DCBlocker()
         self._os = Oversampler()
@@ -285,8 +287,9 @@ class Drive(Block):
         wet = self._os.down(shaped)
         wet = self._dc.process(wet)
 
-        # Tone: sweep the post lowpass rather than a fixed tilt.
-        self._tone_lp.set(f0=400.0 * (12.0 ** clampf(self.tone, 0.0, 1.0)))
+        # Tone: sweep a first-order lowpass, 600 Hz (dark) to 12 kHz (open).
+        # It was a 12 dB/oct lowpass at 1.4 kHz at noon: muffled.
+        self._tone_lp.set(f0=600.0 * (20.0 ** clampf(self.tone, 0.0, 1.0)))
         self._post_lp.set(f0=post_lp)
         wet = self._post_lp.process(self._tone_lp.process(wet))
 
@@ -410,7 +413,7 @@ class Amp(Block):
         from .tonestack import ToneStack
         self._stack = ToneStack()
         self._bright = Biquad("highshelf", 2500.0, 0.707, 0.0)
-        self._single = Biquad("lowpass", 5000.0, 0.6)
+        self._single = Biquad("lowpass1", 5000.0)   # treble bleed: first order
         self._geq = [Biquad("peak", 1000.0, 0.9, 0.0) for _ in range(5)]
         self._os_pa = Oversampler()
 
@@ -566,15 +569,15 @@ CAB_MODELS = {
     "1x12 Combo": (95.0, 0.8, 4800.0, 0.8,
                    [(180.0, 1.2, 2.5), (900.0, 1.4, -4.0), (2300.0, 1.6, 5.0),
                     (3800.0, 2.0, -6.0)]),
-    "2x12 Vintage": (85.0, 0.9, 4200.0, 0.9,
-                     [(140.0, 1.0, 3.0), (700.0, 1.3, -5.0), (2000.0, 1.5, 4.0),
-                      (3400.0, 2.2, -7.0)]),
+    "2x12 Vintage": (85.0, 0.9, 3900.0, 1.13,
+                     [(100.0, 0.53, 1.7), (630.0, 0.76, -3.0), (1980.0, 3.0, 2.1),
+                      (3600.0, 3.0, -3.0)], 8300.0),
     "4x12 Modern": (78.0, 1.0, 4600.0, 1.1,
                     [(110.0, 1.0, 4.5), (450.0, 1.2, -3.0), (800.0, 1.8, -6.5),
                      (2400.0, 1.4, 5.5), (4000.0, 2.5, -8.0)]),
-    "4x12 Classic": (82.0, 0.9, 4000.0, 0.9,
-                     [(120.0, 1.0, 3.5), (500.0, 1.1, -2.0), (1600.0, 1.3, 3.0),
-                      (2800.0, 1.8, -5.0)]),
+    "4x12 Classic": (82.0, 0.9, 4300.0, 1.3,
+                     [(100.0, 3.0, 1.3), (480.0, 1.15, -2.6), (870.0, 0.5, -0.8),
+                      (2680.0, 3.0, 1.4)], 6100.0),
     "1x8 Lo-Fi": (220.0, 0.9, 3200.0, 1.0,
                   [(400.0, 1.0, 2.0), (1200.0, 1.5, 4.0), (2600.0, 2.0, -6.0)]),
 }
@@ -603,48 +606,61 @@ class Cabinet(Block):
         self.mic = "Dynamic"
         self.position = 0.5   # 0 = cone edge (dark), 1 = dust cap (bright)
         self.distance = 0.3   # adds low-mid proximity as it goes down
-        self._hp = Biquad("highpass", 82.0, 0.9)
-        self._lp = Biquad("lowpass", 4000.0, 0.9)
-        self._peaks = [Biquad("peak", 1000.0, 1.0, 0.0) for _ in range(5)]
-        self._mic_lo = Biquad("lowshelf", 200.0, 0.707, 0.0)
-        self._mic_hi = Biquad("highshelf", 4000.0, 0.707, 0.0)
-        self._prox = Biquad("lowshelf", 150.0, 0.707, 0.0)
-        self._tilt = Biquad("highshelf", 2500.0, 0.707, 0.0)
+        # Coefficients are rebuilt only when a control or the model changes.
+        # A cab entry's optional 6th field is a second lowpass: a real
+        # speaker keeps its 2-5 kHz presence and then falls off a cliff, which
+        # one 12 dB/oct section cannot do (the old fits were dark at 3-5 kHz).
+        self._sos = None
+        self._zi = None
+        self._key = None
         self._n_active = 4
 
     def prepare(self, sr, max_block):
         super().prepare(sr, max_block)
-        for f in [self._hp, self._lp, self._mic_lo, self._mic_hi,
-                  self._prox, self._tilt] + self._peaks:
-            f.prepare(sr, 1)
+        self._key = None
+        self._zi = None
 
     def reset(self):
-        for f in [self._hp, self._lp, self._mic_lo, self._mic_hi,
-                  self._prox, self._tilt] + self._peaks:
-            f.reset()
+        if self._zi is not None:
+            self._zi[...] = 0.0
+
+    def _sections(self):
+        """(kind, f0, q, gain_db) for every section, in order."""
+        spec = CAB_MODELS.get(self.model, CAB_MODELS["4x12 Classic"])
+        hp, hpq, lp, lpq, peaks = spec[:5]
+        secs = [("highpass", hp, hpq, 0.0), ("lowpass", lp, lpq, 0.0)]
+        if len(spec) > 5 and spec[5]:
+            secs.append(("lowpass", spec[5], 0.707, 0.0))
+        secs += [("peak", f0, q, g) for f0, q, g in peaks]
+        lo_db, hi_db = MIC_TILT.get(self.mic, (0.0, 0.0))
+        secs.append(("lowshelf", 200.0, 0.707, lo_db))
+        secs.append(("highshelf", 4000.0, 0.707, hi_db))
+        # Mic position: off-axis at the cone edge loses top end.
+        secs.append(("highshelf", 2500.0, 0.707,
+                     (clampf(self.position, 0.0, 1.0) - 0.5) * 12.0))
+        # Proximity effect: close mic = more low end.
+        secs.append(("lowshelf", 150.0, 0.707,
+                     (1.0 - clampf(self.distance, 0.0, 1.0)) * 6.0))
+        return secs
 
     def _process(self, x, n):
-        hp, hpq, lp, lpq, peaks = CAB_MODELS.get(self.model, CAB_MODELS["4x12 Classic"])
-        self._hp.set(f0=hp, q=hpq)
-        self._lp.set(f0=lp, q=lpq)
-        sig = self._lp.process(self._hp.process(x))
-
-        self._n_active = len(peaks)
-        for i, (f0, q, g) in enumerate(peaks):
-            self._peaks[i].set(f0=f0, q=q, gain_db=g)
-            sig = self._peaks[i].process(sig)
-
-        lo_db, hi_db = MIC_TILT.get(self.mic, (0.0, 0.0))
-        self._mic_lo.set(f0=200.0, gain_db=lo_db)
-        self._mic_hi.set(f0=4000.0, gain_db=hi_db)
-        sig = self._mic_hi.process(self._mic_lo.process(sig))
-
-        # Mic position: off-axis at the cone edge loses top end.
-        self._tilt.set(f0=2500.0, gain_db=(clampf(self.position, 0.0, 1.0) - 0.5) * 12.0)
-        # Proximity effect: close mic = more low end.
-        self._prox.set(f0=150.0, gain_db=(1.0 - clampf(self.distance, 0.0, 1.0)) * 6.0)
-        return self._prox.process(self._tilt.process(sig))
-
+        # Every section in one sosfilt call: one C loop instead of a dozen
+        # lfilter calls, so the extra lowpass some cabs have costs nothing.
+        key = (self.model, self.mic, self.position, self.distance, self.sr)
+        if key != self._key:
+            secs = self._sections()
+            sos = np.empty((len(secs), 6))
+            for k, (kind, f0, q, g) in enumerate(secs):
+                b, a = _rbj(kind, self.sr, f0, q, g)
+                sos[k, :3] = b
+                sos[k, 3:] = a
+            if self._zi is None or self._zi.shape[0] != len(secs):
+                self._zi = np.zeros((len(secs), 2))
+            self._sos = sos
+            self._key = key
+            self._n_active = sum(1 for s in secs if s[0] == "peak")
+        y, self._zi = sosfilt(self._sos, x, zi=self._zi)
+        return y
 
 class IRKernel:
     """A ready-to-run impulse response: everything the audio thread needs,

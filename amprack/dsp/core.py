@@ -47,6 +47,19 @@ def _rbj(kind: str, sr: float, f0: float, q: float, gain_db: float):
     sw = math.sin(w0)
     alpha = sw / (2.0 * q)
 
+    if kind in ("lowpass1", "highpass1"):
+        # First order (6 dB/octave), bilinear. A passive tone control (one
+        # pot, one cap) is first order; modelling it with a 12 dB/octave
+        # section takes far too much treble away (muffled drives).
+        k = math.tan(w0 * 0.5)
+        a1n = (k - 1.0) / (k + 1.0)
+        if kind == "lowpass1":
+            g = k / (1.0 + k)
+            return (np.array([g, g, 0.0], dtype=np.float64),
+                    np.array([1.0, a1n, 0.0], dtype=np.float64))
+        g = 1.0 / (1.0 + k)
+        return (np.array([g, -g, 0.0], dtype=np.float64),
+                np.array([1.0, a1n, 0.0], dtype=np.float64))
     if kind == "lowpass":
         b0, b1, b2 = (1 - cw) * 0.5, 1 - cw, (1 - cw) * 0.5
         a0, a1, a2 = 1 + alpha, -2 * cw, 1 - alpha
